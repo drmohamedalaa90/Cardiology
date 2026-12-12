@@ -37,7 +37,7 @@ alter table public.acl_native_quiz_sessions
   add constraint acl_native_quiz_sessions_pkey primary key (course_id, quiz_key, profile_id);
 
 alter table public.acl_native_quiz_attempts
-  add constraint acl_native_quiz_attempts_quiz_key_check check (quiz_key in ('halfway','final-ecg','final-mcq')),
+  add constraint acl_native_quiz_attempts_quiz_key_check check (quiz_key in ('halfway','final-ecg','final-mcq','test-ecg')),
   add constraint acl_native_quiz_attempts_review_status_check check (review_status is null or review_status in ('pending','final'));
 
 -- Halfway quiz: keep every existing setting (including ecg_locked), add title and close it.
@@ -56,3 +56,7 @@ commit;
 -- alter table public.acl_native_quiz_attempts drop constraint acl_native_quiz_attempts_pkey, add constraint acl_native_quiz_attempts_pkey primary key (course_id, profile_id);
 -- ... same for sessions and quizzes, then drop the added columns; restore settings from the backup branch.
 -- commit;
+
+-- 2026-12-12 (later): Test Quiz (ECG diagnosis) for access checks. Applied on production.
+-- alter table public.acl_native_quiz_attempts drop constraint acl_native_quiz_attempts_quiz_key_check,
+--   add constraint acl_native_quiz_attempts_quiz_key_check check (quiz_key in ('halfway','final-ecg','final-mcq','test-ecg'));

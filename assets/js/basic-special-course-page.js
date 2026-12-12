@@ -367,7 +367,7 @@ async function refreshQuizCards(roomId){
     }
   }catch(e){
     if(activeSessionId!==roomId)return;
-    for(const key of ["final-ecg","final-mcq","halfway"])paint(key,"Status unavailable: "+e.message);
+    for(const key of ["final-ecg","final-mcq","halfway","test-ecg"])paint(key,"Status unavailable: "+e.message);
   }
 }
 
@@ -403,6 +403,7 @@ function openRoom(id) {
       ${quizCard("final-ecg","♥","FINAL QUIZ · ECG DIAGNOSIS","15 ECGs · Type your diagnosis · Reviewed by the administrator")}
       ${quizCard("final-mcq","◆","FINAL QUIZ · MCQ","Four choices · Individual timer · Integrity rules")}
       ${quizCard("halfway","◇","HALFWAY QUIZ","Completed checkpoint · Your saved result")}
+      ${quizCard("test-ecg","✓","TEST QUIZ · ECG","Practice run · Check that you can open, type and submit")}
       <article class="acl-quiz-entry-card ecg" id="aclEcgCard">
         <div><div class="acl-entry-graphic" aria-hidden="true">♥</div><h3>INTERACTIVE ECG INTERPRETATION</h3><p>10 ECGs · Step-by-step interpretation · Practice &amp; Test</p></div>
         <div><div class="acl-ecg-access-row"><span id="aclEcgStatus" class="acl-ecg-status" role="status">CHECKING ACCESS…</span><button id="aclEcgLockToggle" class="acl-ecg-admin-lock" type="button" hidden>Lock ECG Lab</button></div>
