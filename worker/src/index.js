@@ -628,12 +628,14 @@ var index_default = {
             const previous = row.review && Array.isArray(row.review.items) ? row.review.items : [];
             const reviewed = items.map((it, i) => ({ suggested: previous[i]?.suggested || null, matched: previous[i]?.matched || null, typo: !!previous[i]?.typo, verdict: it.verdict, comment: String(it.comment ?? "").trim() }));
             const raw = reviewed.reduce((sum, it) => sum + (it.verdict === "correct" ? 1 : it.verdict === "partial" ? 0.5 : 0), 0);
-            const incidents = Array.isArray(row.violations) ? row.violations.length : 0, penalty = incidents >= 3 ? 4 : incidents >= 2 ? 1 : 0;
+            const incidents = Array.isArray(row.violations) ? row.violations.length : 0, rulePenalty = incidents >= 3 ? 4 : incidents >= 2 ? 1 : 0;
+            // The administrator may waive the screen-change penalty (e.g. a notification, not cheating).
+            const waived = body.waive_penalty === true && rulePenalty > 0, penalty = waived ? 0 : rulePenalty;
             const points = row.terminated ? 0 : Math.max(0, raw - penalty);
             const correct = reviewed.filter((it) => it.verdict === "correct").length;
-            const review = { ...(row.review || {}), items: reviewed, penalty, reviewed_at: (/* @__PURE__ */ new Date()).toISOString(), reviewed_by: profileId };
+            const review = { ...(row.review || {}), items: reviewed, penalty, rule_penalty: rulePenalty, waived, incidents, raw, reviewed_at: (/* @__PURE__ */ new Date()).toISOString(), reviewed_by: profileId };
             await sql`UPDATE public.acl_native_quiz_attempts SET review=${sql.json(review)}, review_status='final', points=${points}, score=${Math.floor(points)}, correct_count=${correct} WHERE course_id=${courseId} AND quiz_key=${quizKey} AND profile_id=${target}`;
-            return reply({ success: true, points, total: given.length, correct }, 200, origin);
+            return reply({ success: true, points, total: given.length, correct, raw, penalty, waived }, 200, origin);
           }
           if (body?.action === "submit") {
             const [quiz2] = await sql`SELECT settings,questions FROM public.acl_native_quizzes WHERE course_id=${courseId} AND quiz_key=${quizKey}`;
@@ -672,7 +674,7 @@ var index_default = {
           return reply({ error: "invalid_action" }, 400, origin);
         }
         const [quiz] = await sql`SELECT settings,questions FROM public.acl_native_quizzes WHERE course_id=${courseId} AND quiz_key=${quizKey}`;
-        const [attempt] = await sql`SELECT score,total,points,review_status,review,completed_at,duration_seconds,terminated FROM public.acl_native_quiz_attempts WHERE course_id=${courseId} AND quiz_key=${quizKey} AND profile_id=${profileId}`;
+        const [attempt] = await sql`SELECT score,total,points,review_status,review,completed_at,duration_seconds,terminated,correct_count,jsonb_array_length(coalesce(violations,'[]'::jsonb)) AS incidents FROM public.acl_native_quiz_attempts WHERE course_id=${courseId} AND quiz_key=${quizKey} AND profile_id=${profileId}`;
         const [session] = await sql`SELECT started_at,incidents,terminated FROM public.acl_native_quiz_sessions WHERE course_id=${courseId} AND quiz_key=${quizKey} AND profile_id=${profileId}`;
         const defaults = quizKey === "test-ecg" ? { count: 1, seconds: 300 } : isDiagnosis ? { count: 15, seconds: 180 } : quizKey === "halfway" ? { count: 10, seconds: 60 } : { count: 15, seconds: 60 };
         const settings = { ...defaults, published: false, order: "manual", title: QUIZ_KINDS[quizKey].title, ...decodeQuizJson(quiz?.settings, {}) };
@@ -692,6 +694,14 @@ var index_default = {
           const pending = kind === "diagnosis" && a.review_status !== "final";
           const out = { score: pending ? null : a.score, total: a.total, points: pending ? null : a.points, review_status: a.review_status || null, completed_at: a.completed_at, duration_seconds: a.duration_seconds, terminated: a.terminated };
           if (kind === "diagnosis" && !pending) out.feedback = (a.review?.items || []).map((it) => ({ verdict: it.verdict, comment: it.comment || "" }));
+          // How the score was reached, so "Correct" next to "0 / 1" is never unexplained.
+          if (!pending) {
+            const incidents = Number(a.incidents) || 0;
+            const raw = kind === "diagnosis" ? (a.review?.items || []).reduce((sum, it) => sum + (it.verdict === "correct" ? 1 : it.verdict === "partial" ? 0.5 : 0), 0) : Number(a.correct_count) || 0;
+            const rulePenalty = incidents >= 3 ? 4 : incidents >= 2 ? 1 : 0;
+            const waived = kind === "diagnosis" && a.review?.waived === true;
+            out.breakdown = { raw, incidents, penalty: a.terminated ? null : waived ? 0 : rulePenalty, waived };
+          }
           return out;
         };
         const stripped = (q) => {
