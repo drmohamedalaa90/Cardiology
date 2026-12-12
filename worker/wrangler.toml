@@ -6,3 +6,7 @@ compatibility_flags = ["nodejs_compat"]
 [[hyperdrive]]
 binding = "ACL_DB"
 id = "ba6ab8a2c7da49b297e13c8c8b7c4152"
+
+[[r2_buckets]]
+binding = "ACL_MEDIA"
+bucket_name = "acl-media"

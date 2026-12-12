@@ -7,6 +7,28 @@ import { createRemoteJWKSet, jwtVerify, SignJWT } from "jose";
 var AUTH_BASE = "https://ep-mute-sky-zantnre1.neonauth.c-2.eu-west-2.aws.neon.tech/neondb/auth";
 var jwks = createRemoteJWKSet(new URL(AUTH_BASE + "/.well-known/jwks.json"));
 var ALLOWED_ORIGINS = new Set(["https://drmohamedalaa90.github.io", "https://acl-google-test.pages.dev"]);
+// Quiz Room quizzes. "halfway" is the original course quiz (existing rows default to it).
+var QUIZ_KINDS = {
+  halfway: { kind: "mcq", title: "Halfway Quiz" },
+  "final-ecg": { kind: "diagnosis", title: "Final Quiz \u00b7 ECG Diagnosis" },
+  "final-mcq": { kind: "mcq", title: "Final Quiz \u00b7 MCQ" }
+};
+var MEDIA_PUBLIC_BASE = "https://pub-d3558230972a47369859250efa93e757.r2.dev/";
+var MEDIA_MAX_BYTES = 5 * 1024 * 1024;
+function normalizeDiagnosis(value) {
+  return String(value || "").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+}
+// Suggests a verdict for a typed diagnosis. Each accepted entry matches when all of its
+// "+"-separated parts appear as whole words, e.g. "inferior + stemi". The admin confirms.
+function suggestDiagnosis(answer, keywords) {
+  const text = " " + normalizeDiagnosis(answer) + " ";
+  if (!text.trim()) return "wrong";
+  const list = Array.isArray(keywords) ? keywords : [];
+  return list.some((entry) => {
+    const parts = String(entry).split("+").map(normalizeDiagnosis).filter(Boolean);
+    return parts.length > 0 && parts.every((p) => text.includes(" " + p + " "));
+  }) ? "correct" : "check";
+}
 function headers(origin) {
   const h = { "Content-Type": "application/json", "Cache-Control": "no-store", "Vary": "Origin" };
   if (ALLOWED_ORIGINS.has(origin)) {
@@ -45,10 +67,10 @@ var index_default = {
         }
       });
     }
-    if (request.method === "POST" && !["/auth/legacy-login", "/auth/recovery/redeem", "/auth/recovery/admin", "/learning/course/edit", "/learning/native-quiz", "/learning/ecg-lab"].includes(url.pathname)) return reply({ error: "method_not_allowed" }, 405, origin);
+    if (request.method === "POST" && !["/auth/legacy-login", "/auth/recovery/redeem", "/auth/recovery/admin", "/learning/course/edit", "/learning/native-quiz", "/learning/ecg-lab", "/learning/media"].includes(url.pathname)) return reply({ error: "method_not_allowed" }, 405, origin);
     if (request.method !== "GET" && request.method !== "POST") return reply({ error: "method_not_allowed" }, 405, origin);
     if (request.method === "POST" && !ALLOWED_ORIGINS.has(origin)) return reply({ error: "origin_forbidden" }, 403, origin);
-    if (url.pathname !== "/health" && url.pathname !== "/auth/me" && url.pathname !== "/admin/students" && url.pathname !== "/admin/learning-summary" && url.pathname !== "/ecg/hall" && url.pathname !== "/ecg/rooms" && url.pathname !== "/auth/legacy-login" && url.pathname !== "/auth/recovery/redeem" && url.pathname !== "/auth/recovery/admin" && url.pathname !== "/learning/course" && url.pathname !== "/learning/modules" && url.pathname !== "/learning/attempts" && url.pathname !== "/learning/special-courses" && url.pathname !== "/learning/forum" && url.pathname !== "/learning/course/edit" && url.pathname !== "/learning/native-quiz" && url.pathname !== "/learning/ecg-lab")
+    if (url.pathname !== "/health" && url.pathname !== "/auth/me" && url.pathname !== "/admin/students" && url.pathname !== "/admin/learning-summary" && url.pathname !== "/ecg/hall" && url.pathname !== "/ecg/rooms" && url.pathname !== "/auth/legacy-login" && url.pathname !== "/auth/recovery/redeem" && url.pathname !== "/auth/recovery/admin" && url.pathname !== "/learning/course" && url.pathname !== "/learning/modules" && url.pathname !== "/learning/attempts" && url.pathname !== "/learning/special-courses" && url.pathname !== "/learning/forum" && url.pathname !== "/learning/course/edit" && url.pathname !== "/learning/native-quiz" && url.pathname !== "/learning/ecg-lab" && url.pathname !== "/learning/media")
       return reply({ error: "not_found" }, 404, origin);
     const connectionString = env.DATABASE_URL || env.ACL_DB?.connectionString;
     if (!connectionString) return reply({ error: "database_not_configured" }, 503, origin);
@@ -383,9 +405,30 @@ var index_default = {
         const [saved]=await sql`INSERT INTO public.acl_ecg_lab_cases (course_id,case_number,content,published,updated_at) VALUES (${courseId},${n},${sql.json(content)},false,now()) ON CONFLICT(course_id,case_number) DO UPDATE SET content=acl_ecg_lab_cases.content || EXCLUDED.content,updated_at=now() RETURNING case_number,updated_at`;
         return reply({ok:true,case_number:saved.case_number,updated_at:saved.updated_at},200,origin);
       }
+      if (url.pathname === "/learning/media") {
+        // Administrator-only image upload. Files go to the R2 bucket and are served from its
+        // public r2.dev domain with long-lived caching, so images never travel through Neon.
+        if (request.method !== "POST") return reply({ error: "method_not_allowed" }, 405, origin);
+        const uploaderId = String(links[0].profile_id);
+        const [mediaOwner] = await sql`SELECT 1 FROM acl_migration.member_identity_map WHERE legacy_user_id::text=${uploaderId} AND lower(email)='drmohamedalaa90@gmail.com' LIMIT 1`;
+        if (links[0].role !== "admin" || !mediaOwner) return reply({ error: "admin_required" }, 403, origin);
+        if (!env.ACL_MEDIA) return reply({ error: "media_storage_not_configured" }, 503, origin);
+        const type = (request.headers.get("Content-Type") || "").split(";")[0].trim().toLowerCase();
+        const ext = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" }[type];
+        if (!ext) return reply({ error: "unsupported_image_type" }, 415, origin);
+        if (Number(request.headers.get("content-length") || 0) > MEDIA_MAX_BYTES) return reply({ error: "image_too_large" }, 413, origin);
+        const bytes = await request.arrayBuffer();
+        if (!bytes.byteLength || bytes.byteLength > MEDIA_MAX_BYTES) return reply({ error: "image_too_large" }, 413, origin);
+        const scope = (url.searchParams.get("scope") || "quiz").replace(/[^a-z0-9-]/gi, "").slice(0, 40) || "quiz";
+        const key = `uploads/${scope}/${(/* @__PURE__ */ new Date()).toISOString().slice(0, 10)}/${crypto.randomUUID()}.${ext}`;
+        await env.ACL_MEDIA.put(key, bytes, { httpMetadata: { contentType: type, cacheControl: "public, max-age=31536000, immutable" } });
+        return reply({ ok: true, url: MEDIA_PUBLIC_BASE + key, bytes: bytes.byteLength }, 200, origin);
+      }
       if (url.pathname === "/learning/native-quiz") {
         const courseId = url.searchParams.get("course") || "";
         if (!/^basic-special-[a-z0-9-]{20,80}$/.test(courseId)) return reply({ error: "invalid_course" }, 400, origin);
+        const quizParam = url.searchParams.get("quiz") || "halfway";
+        if (quizParam !== "overview" && !QUIZ_KINDS[quizParam]) return reply({ error: "invalid_quiz" }, 400, origin);
         const profileId = links[0].profile_id;
         const [studioOwner] = await sql`
           SELECT 1 AS allowed FROM acl_migration.member_identity_map
@@ -395,6 +438,25 @@ var index_default = {
         const admin = links[0].role === "admin" && !!studioOwner;
         const [course] = await sql`SELECT id FROM public.modules WHERE id=${courseId} AND payload->>'is_special_course'='true' LIMIT 1`;
         if (!course) return reply({ error: "course_not_found" }, 404, origin);
+        if (quizParam === "overview") {
+          // One small request for the Quiz Room card: status of every quiz plus the member's own result.
+          const quizRows = await sql`SELECT quiz_key, settings FROM public.acl_native_quizzes WHERE course_id=${courseId}`;
+          const mine = await sql`SELECT quiz_key, score, total, points, review_status, completed_at, terminated FROM public.acl_native_quiz_attempts WHERE course_id=${courseId} AND profile_id=${profileId}`;
+          const quizzes = Object.keys(QUIZ_KINDS).map((key) => {
+            const row = quizRows.find((r) => r.quiz_key === key);
+            const s = decodeQuizJson(row?.settings, {});
+            const a = mine.find((r) => r.quiz_key === key);
+            const pending = QUIZ_KINDS[key].kind === "diagnosis" && a && a.review_status !== "final";
+            return {
+              key, kind: QUIZ_KINDS[key].kind, title: s.title || QUIZ_KINDS[key].title, configured: !!row,
+              published: !!s.published, started: !!s.started, closed: !!s.closed, ended_at: s.ended_at || null,
+              attempt: a ? { score: pending ? null : a.score, total: a.total, points: pending ? null : a.points, review_status: a.review_status || null, completed_at: a.completed_at, terminated: a.terminated } : null
+            };
+          });
+          return reply({ admin, quizzes }, 200, origin);
+        }
+        const quizKey = quizParam;
+        const isDiagnosis = QUIZ_KINDS[quizKey].kind === "diagnosis";
         const [quizRoom] = await sql`SELECT payload FROM public.special_course_sessions WHERE payload->>'module_id'=${courseId} AND (payload->>'session_number'='5' OR payload->>'title' ILIKE '%Quiz Room%') LIMIT 1`;
         const roomLocked = quizRoom?.payload?.is_locked !== false;
         if (request.method === "POST") {
@@ -406,39 +468,43 @@ var index_default = {
           }
           if (body?.action === "join") {
             if (admin) return reply({ error: "admin_preview_only" }, 403, origin);
-            const [ready] = await sql`SELECT settings FROM public.acl_native_quizzes WHERE course_id=${courseId}`;
-            if (!decodeQuizJson(ready?.settings, {})?.published) return reply({ error: "quiz_not_released" }, 403, origin);
-            const [prior] = await sql`SELECT 1 FROM public.acl_native_quiz_attempts WHERE course_id=${courseId} AND profile_id=${profileId}`;
+            const [ready] = await sql`SELECT settings FROM public.acl_native_quizzes WHERE course_id=${courseId} AND quiz_key=${quizKey}`;
+            const readySettings = decodeQuizJson(ready?.settings, {});
+            if (readySettings.closed) return reply({ error: "quiz_closed" }, 403, origin);
+            if (!readySettings.published) return reply({ error: "quiz_not_released" }, 403, origin);
+            const [prior] = await sql`SELECT 1 FROM public.acl_native_quiz_attempts WHERE course_id=${courseId} AND quiz_key=${quizKey} AND profile_id=${profileId}`;
             if (prior) return reply({ error: "attempt_already_completed" }, 409, origin);
-            await sql`INSERT INTO public.acl_native_quiz_sessions(course_id,profile_id) VALUES (${courseId},${profileId}) ON CONFLICT(course_id,profile_id) DO NOTHING`;
+            await sql`INSERT INTO public.acl_native_quiz_sessions(course_id,quiz_key,profile_id) VALUES (${courseId},${quizKey},${profileId}) ON CONFLICT(course_id,quiz_key,profile_id) DO NOTHING`;
             return reply({ success: true }, 200, origin);
           }
           if (body?.action === "start_all") {
             if (!admin) return reply({ error: "admin_required" }, 403, origin);
-            const [quiz2] = await sql`SELECT settings FROM public.acl_native_quizzes WHERE course_id=${courseId}`;
+            const [quiz2] = await sql`SELECT settings FROM public.acl_native_quizzes WHERE course_id=${courseId} AND quiz_key=${quizKey}`;
             if (!quiz2) return reply({ error: "quiz_not_configured" }, 409, origin);
             const settings2 = decodeQuizJson(quiz2.settings, {});
+            if (settings2.closed) return reply({ error: "quiz_closed" }, 409, origin);
             if (settings2.started) return reply({ error: "quiz_already_started" }, 409, origin);
             if (!settings2.published) return reply({ error: "publish_quiz_first" }, 409, origin);
-            const [waiting] = await sql`SELECT count(*)::int AS count FROM public.acl_native_quiz_sessions WHERE course_id=${courseId} AND terminated=false`;
+            const [waiting] = await sql`SELECT count(*)::int AS count FROM public.acl_native_quiz_sessions WHERE course_id=${courseId} AND quiz_key=${quizKey} AND terminated=false`;
             if (!waiting?.count) return reply({ error: "no_candidates_in_waiting_room" }, 409, origin);
             settings2.started = true;
-            settings2.started_at = (new Date()).toISOString();
+            settings2.started_at = (/* @__PURE__ */ new Date()).toISOString();
             await sql.begin(async (tx) => {
-              await tx`UPDATE public.acl_native_quizzes SET settings=${sql.json(settings2)},updated_at=now() WHERE course_id=${courseId}`;
-              await tx`UPDATE public.acl_native_quiz_sessions SET started_at=now() WHERE course_id=${courseId} AND terminated=false`;
+              await tx`UPDATE public.acl_native_quizzes SET settings=${sql.json(settings2)},updated_at=now() WHERE course_id=${courseId} AND quiz_key=${quizKey}`;
+              await tx`UPDATE public.acl_native_quiz_sessions SET started_at=now() WHERE course_id=${courseId} AND quiz_key=${quizKey} AND terminated=false`;
             });
             return reply({ success: true, started_at: settings2.started_at }, 200, origin);
           }
           if (body?.action === "start") {
             if (admin) return reply({ error: "admin_preview_only" }, 403, origin);
-            const [ready] = await sql`SELECT settings FROM public.acl_native_quizzes WHERE course_id=${courseId}`;
+            const [ready] = await sql`SELECT settings FROM public.acl_native_quizzes WHERE course_id=${courseId} AND quiz_key=${quizKey}`;
             const readySettings = decodeQuizJson(ready?.settings, {});
+            if (readySettings.closed) return reply({ error: "quiz_closed" }, 403, origin);
             if (!readySettings.published) return reply({ error: "quiz_not_released" }, 403, origin);
             if (!readySettings.started) return reply({ error: "waiting_for_administrator" }, 409, origin);
-            const prior = await sql`SELECT 1 FROM public.acl_native_quiz_attempts WHERE course_id=${courseId} AND profile_id=${profileId}`;
+            const prior = await sql`SELECT 1 FROM public.acl_native_quiz_attempts WHERE course_id=${courseId} AND quiz_key=${quizKey} AND profile_id=${profileId}`;
             if (prior.length) return reply({ error: "attempt_already_completed" }, 409, origin);
-            const [session2] = await sql`INSERT INTO public.acl_native_quiz_sessions(course_id,profile_id) VALUES (${courseId},${profileId}) ON CONFLICT(course_id,profile_id) DO UPDATE SET course_id=excluded.course_id RETURNING started_at,incidents,terminated`;
+            const [session2] = await sql`INSERT INTO public.acl_native_quiz_sessions(course_id,quiz_key,profile_id) VALUES (${courseId},${quizKey},${profileId}) ON CONFLICT(course_id,quiz_key,profile_id) DO UPDATE SET course_id=excluded.course_id RETURNING started_at,incidents,terminated`;
             if (session2.terminated) return reply({ error: "quiz_terminated" }, 403, origin);
             return reply({ success: true, started_at: session2.started_at, incidents: Array.isArray(session2.incidents) ? session2.incidents.length : 0 }, 200, origin);
           }
@@ -446,14 +512,14 @@ var index_default = {
             if (admin) return reply({ error: "admin_preview_only" }, 403, origin);
             const kind = String(body.kind || "screen_change").slice(0, 60);
             if (!["tab_hidden", "window_blur", "fullscreen_exit"].includes(kind)) return reply({ error: "invalid_incident" }, 400, origin);
-            const [session2] = await sql`UPDATE public.acl_native_quiz_sessions SET incidents=incidents||jsonb_build_array(jsonb_build_object('kind',${kind}::text,'at',now())),terminated=(jsonb_array_length(incidents)+1>=4) WHERE course_id=${courseId} AND profile_id=${profileId} AND terminated=false RETURNING incidents,terminated,jsonb_array_length(incidents) AS incident_count`;
+            const [session2] = await sql`UPDATE public.acl_native_quiz_sessions SET incidents=incidents||jsonb_build_array(jsonb_build_object('kind',${kind}::text,'at',now())),terminated=(jsonb_array_length(incidents)+1>=4) WHERE course_id=${courseId} AND quiz_key=${quizKey} AND profile_id=${profileId} AND terminated=false RETURNING incidents,terminated,jsonb_array_length(incidents) AS incident_count`;
             if (!session2) return reply({ error: "session_not_active" }, 409, origin);
             const count = Number(session2.incident_count) || 0;
             if (session2.terminated) {
-              const [record] = await sql`SELECT started_at FROM public.acl_native_quiz_sessions WHERE course_id=${courseId} AND profile_id=${profileId}`;
+              const [record] = await sql`SELECT started_at FROM public.acl_native_quiz_sessions WHERE course_id=${courseId} AND quiz_key=${quizKey} AND profile_id=${profileId}`;
               const duration = Math.max(0, Math.round((Date.now() - new Date(record.started_at).getTime()) / 1e3));
-              await sql`INSERT INTO public.acl_native_quiz_attempts(course_id,profile_id,answers,score,total,violations,started_at,duration_seconds,correct_count,terminated,mistakes)
-                VALUES (${courseId},${profileId},'[]'::jsonb,0,0,${sql.json(session2.incidents)},${record.started_at},${duration},0,true,'[]'::jsonb)
+              await sql`INSERT INTO public.acl_native_quiz_attempts(course_id,quiz_key,profile_id,answers,score,total,violations,started_at,duration_seconds,correct_count,terminated,mistakes,points,review_status)
+                VALUES (${courseId},${quizKey},${profileId},'[]'::jsonb,0,0,${sql.json(session2.incidents)},${record.started_at},${duration},0,true,'[]'::jsonb,0,${isDiagnosis ? "final" : null})
                 ON CONFLICT DO NOTHING`;
             }
             return reply({ count, terminated: session2.terminated, penalty: count >= 3 ? 4 : count >= 2 ? 1 : 0 }, 200, origin);
@@ -465,8 +531,8 @@ var index_default = {
             const [known] = await sql`SELECT 1 FROM public.profiles WHERE id=${target}`;
             if (!known) return reply({ error: "member_not_found" }, 404, origin);
             await sql.begin(async (tx) => {
-              await tx`DELETE FROM public.acl_native_quiz_attempts WHERE course_id=${courseId} AND profile_id=${target}`;
-              await tx`DELETE FROM public.acl_native_quiz_sessions WHERE course_id=${courseId} AND profile_id=${target}`;
+              await tx`DELETE FROM public.acl_native_quiz_attempts WHERE course_id=${courseId} AND quiz_key=${quizKey} AND profile_id=${target}`;
+              await tx`DELETE FROM public.acl_native_quiz_sessions WHERE course_id=${courseId} AND quiz_key=${quizKey} AND profile_id=${target}`;
             });
             return reply({ success: true }, 200, origin);
           }
@@ -474,60 +540,118 @@ var index_default = {
             if (!admin) return reply({ error: "admin_required" }, 403, origin);
             if (body.confirm !== "RESET ALL ATTEMPTS") return reply({ error: "confirmation_required" }, 400, origin);
             await sql.begin(async (tx) => {
-              await tx`DELETE FROM public.acl_native_quiz_attempts WHERE course_id=${courseId}`;
-              await tx`DELETE FROM public.acl_native_quiz_sessions WHERE course_id=${courseId}`;
+              await tx`DELETE FROM public.acl_native_quiz_attempts WHERE course_id=${courseId} AND quiz_key=${quizKey}`;
+              await tx`DELETE FROM public.acl_native_quiz_sessions WHERE course_id=${courseId} AND quiz_key=${quizKey}`;
             });
             return reply({ success: true }, 200, origin);
           }
           if (body?.action === "save") {
             if (!admin) return reply({ error: "admin_required" }, 403, origin);
             const settings2 = body.settings, questions2 = body.questions;
-            if (!settings2 || !Array.isArray(questions2) || questions2.length > 300 || JSON.stringify(body).length > 5e5) return reply({ error: "invalid_quiz" }, 400, origin);
-            if (questions2.some((q) => typeof q.text !== "string" || q.text.length > 5e3 || !Array.isArray(q.answers) || q.answers.length !== 4 || !Number.isInteger(q.correct) || q.correct < 0 || q.correct > 3)) return reply({ error: "invalid_questions" }, 400, origin);
-            await sql`INSERT INTO public.acl_native_quizzes(course_id,settings,questions) VALUES (${courseId},${sql.json(settings2)},${sql.json(questions2)}) ON CONFLICT(course_id) DO UPDATE SET settings=excluded.settings,questions=excluded.questions,updated_at=now()`;
+            if (!settings2 || typeof settings2 !== "object" || Array.isArray(settings2) || !Array.isArray(questions2) || questions2.length > 300 || JSON.stringify(body).length > 5e5) return reply({ error: "invalid_quiz" }, 400, origin);
+            const badImage = (v) => v !== undefined && v !== null && (typeof v !== "string" || v.length > 1e3);
+            const invalid = isDiagnosis
+              ? questions2.some((q) => typeof q?.text !== "string" || q.text.length > 5e3 || badImage(q.image) || typeof q.model_answer !== "string" || q.model_answer.length > 2e3 || !Array.isArray(q.keywords) || q.keywords.length > 40 || q.keywords.some((k) => typeof k !== "string" || k.length > 120) || typeof (q.explanation ?? "") !== "string" || String(q.explanation ?? "").length > 5e3)
+              : questions2.some((q) => typeof q?.text !== "string" || q.text.length > 5e3 || badImage(q.image) || !Array.isArray(q.answers) || q.answers.length !== 4 || q.answers.some((a) => badImage(a?.image)) || !Number.isInteger(q.correct) || q.correct < 0 || q.correct > 3);
+            if (invalid) return reply({ error: "invalid_questions" }, 400, origin);
+            if (settings2.title !== undefined && (typeof settings2.title !== "string" || settings2.title.length > 120)) return reply({ error: "invalid_title" }, 400, origin);
+            await sql`INSERT INTO public.acl_native_quizzes(course_id,quiz_key,settings,questions) VALUES (${courseId},${quizKey},${sql.json(settings2)},${sql.json(questions2)}) ON CONFLICT(course_id,quiz_key) DO UPDATE SET settings=excluded.settings,questions=excluded.questions,updated_at=now()`;
             return reply({ success: true }, 200, origin);
           }
+          if (body?.action === "review_attempt") {
+            // Administrator confirms or overrides the suggested verdict for each ECG diagnosis.
+            if (!admin) return reply({ error: "admin_required" }, 403, origin);
+            if (!isDiagnosis) return reply({ error: "review_not_applicable" }, 400, origin);
+            const target = String(body.profile_id || "");
+            if (!target || target.length > 150) return reply({ error: "invalid_member" }, 400, origin);
+            const [row] = await sql`SELECT answers, review, violations, terminated FROM public.acl_native_quiz_attempts WHERE course_id=${courseId} AND quiz_key=${quizKey} AND profile_id=${target}`;
+            if (!row) return reply({ error: "attempt_not_found" }, 404, origin);
+            const given = Array.isArray(row.answers) ? row.answers : [];
+            const items = body.items;
+            if (!Array.isArray(items) || items.length !== given.length || items.some((it) => !["correct", "partial", "wrong"].includes(it?.verdict) || typeof (it.comment ?? "") !== "string" || String(it.comment ?? "").length > 1e3)) return reply({ error: "invalid_review" }, 400, origin);
+            const previous = row.review && Array.isArray(row.review.items) ? row.review.items : [];
+            const reviewed = items.map((it, i) => ({ suggested: previous[i]?.suggested || null, verdict: it.verdict, comment: String(it.comment ?? "").trim() }));
+            const raw = reviewed.reduce((sum, it) => sum + (it.verdict === "correct" ? 1 : it.verdict === "partial" ? 0.5 : 0), 0);
+            const incidents = Array.isArray(row.violations) ? row.violations.length : 0, penalty = incidents >= 3 ? 4 : incidents >= 2 ? 1 : 0;
+            const points = row.terminated ? 0 : Math.max(0, raw - penalty);
+            const correct = reviewed.filter((it) => it.verdict === "correct").length;
+            const review = { ...(row.review || {}), items: reviewed, penalty, reviewed_at: (/* @__PURE__ */ new Date()).toISOString(), reviewed_by: profileId };
+            await sql`UPDATE public.acl_native_quiz_attempts SET review=${sql.json(review)}, review_status='final', points=${points}, score=${Math.floor(points)}, correct_count=${correct} WHERE course_id=${courseId} AND quiz_key=${quizKey} AND profile_id=${target}`;
+            return reply({ success: true, points, total: given.length, correct }, 200, origin);
+          }
           if (body?.action === "submit") {
-            const [quiz2] = await sql`SELECT settings,questions FROM public.acl_native_quizzes WHERE course_id=${courseId}`;
+            const [quiz2] = await sql`SELECT settings,questions FROM public.acl_native_quizzes WHERE course_id=${courseId} AND quiz_key=${quizKey}`;
             const settings2 = decodeQuizJson(quiz2?.settings, {}), allQuestions = decodeQuizJson(quiz2?.questions, []);
+            if (settings2.closed) return reply({ error: "quiz_closed" }, 403, origin);
             if (!settings2.published) return reply({ error: "quiz_not_released" }, 403, origin);
             if (!settings2.started) return reply({ error: "waiting_for_administrator" }, 403, origin);
-            if (roomLocked && !settings2.started) return reply({ error: "quiz_room_locked" }, 403, origin);
-            const [session2] = await sql`SELECT started_at,incidents,terminated FROM public.acl_native_quiz_sessions WHERE course_id=${courseId} AND profile_id=${profileId}`;
+            const [session2] = await sql`SELECT started_at,incidents,terminated FROM public.acl_native_quiz_sessions WHERE course_id=${courseId} AND quiz_key=${quizKey} AND profile_id=${profileId}`;
             if (!session2) return reply({ error: "quiz_not_started" }, 403, origin);
             const questions2 = allQuestions.slice(0, Math.min(300, Math.max(1, Number(settings2.count) || 10)));
             const answers = body.answers;
+            const count = session2.incidents.length, penalty = count >= 3 ? 4 : count >= 2 ? 1 : 0;
+            const duration = Math.max(0, Math.round((Date.now() - new Date(session2.started_at).getTime()) / 1e3));
+            if (isDiagnosis) {
+              if (!Array.isArray(answers) || answers.length !== questions2.length || answers.some((x) => typeof x !== "string" || x.length > 1500)) return reply({ error: "invalid_answers" }, 400, origin);
+              const typed = answers.map((x) => x.trim());
+              const items = questions2.map((q, i) => ({ suggested: suggestDiagnosis(typed[i], q.keywords), verdict: null, comment: "" }));
+              const suggestedCorrect = items.filter((it) => it.suggested === "correct").length;
+              const review = { items, penalty, submitted_at: (/* @__PURE__ */ new Date()).toISOString() };
+              const saved = await sql`INSERT INTO public.acl_native_quiz_attempts(course_id,quiz_key,profile_id,answers,score,total,violations,started_at,duration_seconds,correct_count,terminated,mistakes,review,review_status,points)
+                VALUES (${courseId},${quizKey},${profileId},${sql.json(typed)},0,${questions2.length},${sql.json(session2.incidents)},${session2.started_at},${duration},${suggestedCorrect},${session2.terminated},'[]'::jsonb,${sql.json(review)},'pending',NULL)
+                ON CONFLICT DO NOTHING RETURNING total`;
+              if (!saved.length) return reply({ error: "attempt_already_completed" }, 409, origin);
+              return reply({ success: true, pending_review: true, total: questions2.length, terminated: session2.terminated, duration_seconds: duration, violations: count }, 200, origin);
+            }
             if (!Array.isArray(answers) || answers.length !== questions2.length || answers.some((x) => !Number.isInteger(x) || x < -1 || x > 3)) return reply({ error: "invalid_answers" }, 400, origin);
             const correct = questions2.reduce((sum, q, i) => sum + Number(answers[i] === q.correct), 0);
             const mistakes = questions2.map((q, i) => answers[i] === q.correct ? null : { question: i + 1, question_text: q.text, selected: answers[i], correct: q.correct }).filter(Boolean);
-            const count = session2.incidents.length, penalty = count >= 3 ? 4 : count >= 2 ? 1 : 0;
             const score = session2.terminated ? 0 : Math.max(0, correct - penalty);
-            const duration = Math.max(0, Math.round((Date.now() - new Date(session2.started_at).getTime()) / 1e3));
-            const saved = await sql`INSERT INTO public.acl_native_quiz_attempts(course_id,profile_id,answers,score,total,violations,started_at,duration_seconds,correct_count,terminated,mistakes)
-              VALUES (${courseId},${profileId},${sql.json(answers)},${score},${questions2.length},${sql.json(session2.incidents)},${session2.started_at},${duration},${correct},${session2.terminated},${sql.json(mistakes)})
+            const saved = await sql`INSERT INTO public.acl_native_quiz_attempts(course_id,quiz_key,profile_id,answers,score,total,violations,started_at,duration_seconds,correct_count,terminated,mistakes,points)
+              VALUES (${courseId},${quizKey},${profileId},${sql.json(answers)},${score},${questions2.length},${sql.json(session2.incidents)},${session2.started_at},${duration},${correct},${session2.terminated},${sql.json(mistakes)},${score})
               ON CONFLICT DO NOTHING RETURNING score,total`;
             if (!saved.length) return reply({ error: "attempt_already_completed" }, 409, origin);
             return reply({ success: true, score, total: questions2.length, correct, penalty, terminated: session2.terminated, duration_seconds: duration, violations: count }, 200, origin);
           }
           return reply({ error: "invalid_action" }, 400, origin);
         }
-        const [quiz] = await sql`SELECT settings,questions FROM public.acl_native_quizzes WHERE course_id=${courseId}`;
-        const [attempt] = await sql`SELECT score,total,completed_at,duration_seconds,terminated FROM public.acl_native_quiz_attempts WHERE course_id=${courseId} AND profile_id=${profileId}`;
-        const [session] = await sql`SELECT started_at,incidents,terminated FROM public.acl_native_quiz_sessions WHERE course_id=${courseId} AND profile_id=${profileId}`;
-        const settings = decodeQuizJson(quiz?.settings, { count: 10, seconds: 60, published: false, order: "manual" });
+        const [quiz] = await sql`SELECT settings,questions FROM public.acl_native_quizzes WHERE course_id=${courseId} AND quiz_key=${quizKey}`;
+        const [attempt] = await sql`SELECT score,total,points,review_status,review,completed_at,duration_seconds,terminated FROM public.acl_native_quiz_attempts WHERE course_id=${courseId} AND quiz_key=${quizKey} AND profile_id=${profileId}`;
+        const [session] = await sql`SELECT started_at,incidents,terminated FROM public.acl_native_quiz_sessions WHERE course_id=${courseId} AND quiz_key=${quizKey} AND profile_id=${profileId}`;
+        const defaults = isDiagnosis ? { count: 15, seconds: 180 } : quizKey === "halfway" ? { count: 10, seconds: 60 } : { count: 15, seconds: 60 };
+        const settings = { ...defaults, published: false, order: "manual", title: QUIZ_KINDS[quizKey].title, ...decodeQuizJson(quiz?.settings, {}) };
         const questions = decodeQuizJson(quiz?.questions, []);
+        const kind = QUIZ_KINDS[quizKey].kind;
         if (admin) {
-          const results = await sql`SELECT a.profile_id,coalesce(p.payload->>'full_name',p.payload->>'display_name','ACL Member') AS name,a.score,a.total,a.correct_count,a.duration_seconds,a.terminated,a.violations,a.mistakes,a.answers,a.started_at,a.completed_at
+          const results = await sql`SELECT a.profile_id,coalesce(p.payload->>'full_name',p.payload->>'display_name','ACL Member') AS name,a.score,a.total,a.points,a.review_status,a.review,a.correct_count,a.duration_seconds,a.terminated,a.violations,a.mistakes,a.answers,a.started_at,a.completed_at
             FROM public.acl_native_quiz_attempts a LEFT JOIN public.profiles p ON p.id=a.profile_id
-            WHERE a.course_id=${courseId} ORDER BY a.terminated ASC,a.score DESC,a.duration_seconds ASC NULLS LAST,a.completed_at ASC`;
+            WHERE a.course_id=${courseId} AND a.quiz_key=${quizKey} ORDER BY a.terminated ASC,a.score DESC,a.duration_seconds ASC NULLS LAST,a.completed_at ASC`;
           const ongoing = await sql`SELECT s.profile_id,coalesce(p.payload->>'full_name',p.payload->>'display_name','ACL Member') AS name,s.started_at,s.incidents,s.terminated
             FROM public.acl_native_quiz_sessions s LEFT JOIN public.profiles p ON p.id=s.profile_id
-            WHERE s.course_id=${courseId} AND NOT EXISTS(SELECT 1 FROM public.acl_native_quiz_attempts a WHERE a.course_id=s.course_id AND a.profile_id=s.profile_id) ORDER BY s.started_at DESC`;
-          return reply({ admin: true, room_locked: roomLocked, settings, questions, attempt: attempt || null, results, ongoing }, 200, origin);
+            WHERE s.course_id=${courseId} AND s.quiz_key=${quizKey} AND NOT EXISTS(SELECT 1 FROM public.acl_native_quiz_attempts a WHERE a.course_id=s.course_id AND a.quiz_key=s.quiz_key AND a.profile_id=s.profile_id) ORDER BY s.started_at DESC`;
+          return reply({ admin: true, quiz: quizKey, kind, room_locked: roomLocked, settings, questions, attempt: attempt || null, results, ongoing }, 200, origin);
         }
-        if (!settings.published) return reply({ admin: false, room_locked: roomLocked, settings: { published: false }, questions: [], attempt: attempt || null }, 200, origin);
-        if (!settings.started) return reply({ admin: false, room_locked: roomLocked, waiting_room: true, settings: { published: true, started: false }, questions: [], attempt: attempt || null, session: session ? { started_at: session.started_at, incidents: session.incidents.length, terminated: session.terminated } : null }, 200, origin);
-        return reply({ admin: false, room_locked: roomLocked && !settings.started, settings, questions: questions.slice(0, Math.max(1, Number(settings.count) || 10)).map(({ correct, explanation, ...q }) => q), attempt: attempt || null, session: session ? { started_at: session.started_at, incidents: session.incidents.length, terminated: session.terminated } : null }, 200, origin);
+        const publicAttempt = (a) => {
+          if (!a) return null;
+          const pending = kind === "diagnosis" && a.review_status !== "final";
+          const out = { score: pending ? null : a.score, total: a.total, points: pending ? null : a.points, review_status: a.review_status || null, completed_at: a.completed_at, duration_seconds: a.duration_seconds, terminated: a.terminated };
+          if (kind === "diagnosis" && !pending) out.feedback = (a.review?.items || []).map((it) => ({ verdict: it.verdict, comment: it.comment || "" }));
+          return out;
+        };
+        const stripped = (q) => {
+          if (kind === "diagnosis") {
+            const { model_answer, keywords, explanation, ...rest } = q;
+            return rest;
+          }
+          const { correct, explanation, ...rest } = q;
+          return rest;
+        };
+        const sessionInfo = session ? { started_at: session.started_at, incidents: session.incidents.length, terminated: session.terminated } : null;
+        const base = { admin: false, quiz: quizKey, kind, room_locked: roomLocked, attempt: publicAttempt(attempt) };
+        if (settings.closed) return reply({ ...base, closed: true, settings: { published: false, closed: true, title: settings.title, ecg_locked: settings.ecg_locked === true }, questions: [] }, 200, origin);
+        if (!settings.published) return reply({ ...base, settings: { published: false, title: settings.title, ecg_locked: settings.ecg_locked === true }, questions: [] }, 200, origin);
+        if (!settings.started) return reply({ ...base, waiting_room: true, settings: { published: true, started: false, title: settings.title, seconds: settings.seconds, count: settings.count, ecg_locked: settings.ecg_locked === true }, questions: [], session: sessionInfo }, 200, origin);
+        return reply({ ...base, room_locked: roomLocked && !settings.started, settings, questions: questions.slice(0, Math.max(1, Number(settings.count) || 10)).map(stripped), session: sessionInfo }, 200, origin);
       }
       if (url.pathname === "/learning/course/edit") {
         if (request.method !== "POST") return reply({ error: "method_not_allowed" }, 405, origin);

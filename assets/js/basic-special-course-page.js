@@ -345,6 +345,30 @@ async function refreshEcgAccess(roomId){
   }
 }
 
+// Quiz Room cards: one small request returns every quiz's status and the member's own result.
+async function refreshQuizCards(roomId){
+  const paint=(key,text,linkText)=>{const s=document.querySelector(`[data-quiz-status="${key}"]`),l=document.querySelector(`[data-quiz-link="${key}"]`);if(s)s.textContent=text;if(l&&linkText)l.textContent=linkText;};
+  try{
+    const tokens=await aclCourseTokens();
+    if(!tokens.length)throw new Error("Please sign in to ACL first.");
+    const response=await fetch(aclCourseApiBase+"/learning/native-quiz?course="+encodeURIComponent(courseId||"basic-special-3d7c42c2-fb4e-44ab-bc7d-09c59992660c")+"&quiz=overview",{headers:{Authorization:"Bearer "+tokens[0]},cache:"no-store",signal:AbortSignal.timeout(15000)});
+    const data=await response.json().catch(()=>({}));
+    if(!response.ok)throw new Error(data.error||"HTTP "+response.status);
+    if(activeSessionId!==roomId)return;
+    for(const q of data.quizzes||[]){
+      const a=q.attempt,mine=a?(a.review_status==="pending"?"Submitted · awaiting review":"Your result: "+(a.points??a.score??"—")+" / "+a.total):"";
+      if(q.closed)paint(q.key,"Closed"+(mine?" · "+mine:data.admin?"":" · You did not take part"),data.admin?"MANAGE →":"VIEW MY RESULT →");
+      else if(a)paint(q.key,mine,data.admin?"MANAGE →":"VIEW MY RESULT →");
+      else if(q.published&&q.started)paint(q.key,"● Live now",data.admin?"MANAGE →":"ENTER NOW →");
+      else if(q.published)paint(q.key,"Waiting room open",data.admin?"MANAGE →":"ENTER WAITING ROOM →");
+      else paint(q.key,data.admin?(q.configured?"Not published":"Not set up yet"):"Not open yet",data.admin?"SET UP →":"OPEN →");
+    }
+  }catch(e){
+    if(activeSessionId!==roomId)return;
+    for(const key of ["final-ecg","final-mcq","halfway"])paint(key,"Status unavailable: "+e.message);
+  }
+}
+
 function openRoom(id) {
   const session = sessions().find(entry => entry.id === id);
   if (!session) return;
@@ -369,11 +393,14 @@ function openRoom(id) {
   const isQuizRoom=/quiz\s*room/i.test(String(session.title||"")) || Number(session.session_number)===5;
   if(isQuizRoom){
     const arenaUrl="acl-quiz-arena.html?course="+encodeURIComponent(courseId);
+    const quizCard=(key,icon,title,desc)=>`<article class="acl-quiz-entry-card quiz" data-quiz-card="${key}">
+        <div><div class="acl-entry-graphic" aria-hidden="true">${icon}</div><h3>${title}</h3><p>${desc}</p><p class="acl-quiz-card-status" data-quiz-status="${key}" role="status">Checking…</p></div>
+        <a href="${arenaUrl}&quiz=${key}" class="acl-entry-link" data-quiz-link="${key}">OPEN →</a>
+      </article>`;
     $("scpRoomItems").innerHTML=`<div class="acl-quiz-entry-grid" aria-label="Quiz Room activities">
-      <article class="acl-quiz-entry-card quiz">
-        <div><div class="acl-entry-graphic" aria-hidden="true">◆</div><h3>ACL QUIZ ARENA</h3><p>Four choices · Individual timer · Integrity rules</p></div>
-        <a href="${arenaUrl}" class="acl-entry-link">ENTER QUIZ ARENA →</a>
-      </article>
+      ${quizCard("final-ecg","♥","FINAL QUIZ · ECG DIAGNOSIS","15 ECGs · Type your diagnosis · Reviewed by the administrator")}
+      ${quizCard("final-mcq","◆","FINAL QUIZ · MCQ","Four choices · Individual timer · Integrity rules")}
+      ${quizCard("halfway","◇","HALFWAY QUIZ","Completed checkpoint · Your saved result")}
       <article class="acl-quiz-entry-card ecg" id="aclEcgCard">
         <div><div class="acl-entry-graphic" aria-hidden="true">♥</div><h3>INTERACTIVE ECG INTERPRETATION</h3><p>10 ECGs · Step-by-step interpretation · Practice &amp; Test</p></div>
         <div><div class="acl-ecg-access-row"><span id="aclEcgStatus" class="acl-ecg-status" role="status">CHECKING ACCESS…</span><button id="aclEcgLockToggle" class="acl-ecg-admin-lock" type="button" hidden>Lock ECG Lab</button></div>
@@ -382,6 +409,7 @@ function openRoom(id) {
       </article>
     </div>`;
     void refreshEcgAccess(id);
+    void refreshQuizCards(id);
   }
   $("bmForum").hidden=isQuizRoom;
   if(isQuizRoom)$("bmForum").open=false;
