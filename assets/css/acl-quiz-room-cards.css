@@ -191,3 +191,24 @@ body.acl-quiz-room-open{overflow:hidden!important}
  }
  #scpRoomModal.scp-quiz-room-theme .acl-quiz-entry-card h3{font-size:clamp(15px,3vw,20px)}
 }
+/* 2026-12-12: the Quiz Room now holds four quiz cards plus the ECG Lab card.
+   Let the room scroll instead of squeezing cards until their buttons are clipped,
+   keep the cards compact, and make each whole card clickable. */
+#scpRoomModal.scp-quiz-room-theme #scpRoomItems{display:block;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
+#scpRoomModal.scp-quiz-room-theme .acl-quiz-entry-grid{flex:0 0 auto;height:auto;min-height:min-content;grid-template-rows:none;grid-auto-rows:auto;align-content:start;padding-bottom:4px}
+#scpRoomModal.scp-quiz-room-theme .acl-quiz-entry-card{height:auto;min-height:0;overflow:visible;justify-content:flex-start;gap:6px}
+#scpRoomModal.scp-quiz-room-theme .acl-quiz-entry-card>div{flex:1 1 auto}
+#scpRoomModal.scp-quiz-room-theme .acl-quiz-entry-card .acl-entry-graphic{font-size:clamp(20px,2.6vw,32px);line-height:1}
+#scpRoomModal.scp-quiz-room-theme .acl-quiz-entry-card h3{font-size:clamp(17px,2vw,26px);margin:6px 0}
+#scpRoomModal.scp-quiz-room-theme .acl-quiz-entry-card p{margin:2px 0 4px}
+.acl-quiz-card-status{font-weight:800;color:#ffe39a!important}
+.acl-quiz-entry-card.quiz .acl-entry-link::after{content:"";position:absolute;inset:0;border-radius:inherit}
+.acl-quiz-entry-card.quiz:hover{filter:brightness(1.06)}
+.acl-quiz-entry-card.quiz .acl-entry-link:focus-visible{outline:3px solid #fff;outline-offset:3px}
+@media(max-width:700px) and (orientation:portrait){
+ #scpRoomModal.scp-quiz-room-theme .acl-quiz-entry-grid{grid-template-columns:minmax(0,1fr);grid-template-rows:none}
+ #scpRoomModal.scp-quiz-room-theme .acl-quiz-entry-card{padding:12px 14px}
+}
+@media(max-width:700px) and (orientation:landscape){
+ #scpRoomModal.scp-quiz-room-theme .acl-quiz-entry-grid{grid-template-rows:none}
+}
