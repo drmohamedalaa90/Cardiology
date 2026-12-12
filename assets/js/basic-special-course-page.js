@@ -1,3 +1,5 @@
+// Older phone browsers lack AbortSignal.timeout; provide it so requests still work.
+if(typeof AbortSignal!=="undefined"&&typeof AbortSignal.timeout!=="function")AbortSignal.timeout=function(ms){var c=new AbortController();setTimeout(function(){c.abort()},ms);return c.signal};
 import { supabaseClient } from "./supabase-client.js";
 import { ACL_CONFIG } from "./config.js";
 

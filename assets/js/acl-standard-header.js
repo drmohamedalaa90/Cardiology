@@ -1,3 +1,5 @@
+// Older phone browsers lack AbortSignal.timeout; provide it so requests still work.
+if(typeof AbortSignal!=="undefined"&&typeof AbortSignal.timeout!=="function")AbortSignal.timeout=function(ms){var c=new AbortController();setTimeout(function(){c.abort()},ms);return c.signal};
 /* ACL standard site header.
  * Use on every newly developed authenticated Basic Edition page:
  *   <link rel="stylesheet" href="assets/css/basic-universal-shell.css?v=20261023-simple">
