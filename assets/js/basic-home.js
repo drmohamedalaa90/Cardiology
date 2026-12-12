@@ -969,7 +969,7 @@ if($("basicLaunchCountdown")){
   if(window.aclOfficialBannerActive)return;
   const remaining=basicLaunchRemaining();
   for(const key of ["days","hours","minutes","seconds"]){const el=$("basicLaunch"+key[0].toUpperCase()+key.slice(1));if(el)el.textContent=String(remaining[key]).padStart(2,"0");}
-  if(remaining.done){$("basicLaunchTitle").textContent="Experimental phase is live";$("basicLaunchUnits").hidden=true;if(launchInterval)clearInterval(launchInterval);}
+  if(remaining.done){const title=$("basicLaunchTitle"),units=$("basicLaunchUnits");if(title)title.textContent="Experimental phase is live";if(units)units.hidden=true;if(launchInterval)clearInterval(launchInterval);}
  };
  updateLaunch();
  if(!basicLaunchRemaining().done)launchInterval=setInterval(updateLaunch,1000);
