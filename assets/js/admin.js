@@ -71,12 +71,22 @@ function renderRows() {
     </tr>`;
   }).join("");
 }
+async function aclApiToken() {
+  const { data: { session } } = await supabaseClient.auth.getSession();
+  return session?.access_token || session?.accessToken || sessionStorage.getItem("aclLegacyToken") || localStorage.getItem("aclLegacyToken");
+}
 async function loadProfiles() {
-  const { data, error } = await supabaseClient.from("profiles")
-    .select("id,full_name,username,email,phone_e164,academic_year,institution,avatar_url,role,account_status,created_at,updated_at,last_seen_at")
-    .order("created_at", { ascending: false });
-  if (error) throw error;
-  allProfiles = data || [];
+  // Members are read through the ACL API (server-side admin check, canonical
+  // Neon branch). Direct Data API reads reject legacy ACL sessions.
+  const token = await aclApiToken();
+  if (!token) throw new Error("Please sign in again as ACL administrator.");
+  const response = await fetch("https://acl-neon-api.drmohamedalaa90.workers.dev/admin/students", {
+    headers: { "Authorization": "Bearer " + token },
+    cache: "no-store"
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(response.status === 403 ? "This account is not an ACL administrator." : "Could not load members (HTTP " + response.status + ").");
+  allProfiles = (result.students || []).sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
   updateStats();
   renderRows();
 }

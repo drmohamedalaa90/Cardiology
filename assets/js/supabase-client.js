@@ -27,7 +27,7 @@ async function legacySession() {
     if (!response.ok || !result.authenticated || !result.linked || !result.profile?.id) throw new Error("expired");
     const profile = result.profile;
     return {access_token:token,token_type:"bearer",user:{
-      id:profile.id, role:profile.role, user_metadata:{full_name:profile.full_name},
+      id:profile.id, role:profile.role, user_metadata:{full_name:profile.full_name, role:profile.role},
       app_metadata:{provider:"acl_legacy"}, email:profile.email || ""
     }};
   } catch {

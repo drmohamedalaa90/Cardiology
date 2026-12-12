@@ -708,7 +708,15 @@ var index_default = {
                  payload->>'academic_year' AS academic_year,
                  payload->>'role' AS role,
                  payload->>'xp' AS xp,
-                 payload->>'account_status' AS account_status
+                 payload->>'account_status' AS account_status,
+                 payload->>'username' AS username,
+                 payload->>'email' AS email,
+                 payload->>'phone_e164' AS phone_e164,
+                 payload->>'institution' AS institution,
+                 payload->>'avatar_url' AS avatar_url,
+                 payload->>'created_at' AS created_at,
+                 payload->>'updated_at' AS updated_at,
+                 payload->>'last_seen_at' AS last_seen_at
           FROM public.profiles ORDER BY payload->>'full_name' LIMIT 500
         `;
         return reply({ students, count: students.length }, 200, origin);
