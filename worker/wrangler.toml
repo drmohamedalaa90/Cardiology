@@ -10,3 +10,12 @@ id = "ba6ab8a2c7da49b297e13c8c8b7c4152"
 [[r2_buckets]]
 binding = "ACL_MEDIA"
 bucket_name = "acl-media"
+
+# Live questions in the Visitors' Hall: one Durable Object per course holds the members' WebSockets.
+[[durable_objects.bindings]]
+name = "HALL_LIVE"
+class_name = "HallLive"
+
+[[migrations]]
+tag = "v1-hall-live"
+new_sqlite_classes = ["HallLive"]

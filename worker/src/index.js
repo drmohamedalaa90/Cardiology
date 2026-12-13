@@ -4,6 +4,7 @@
 import bcrypt from "bcryptjs";
 import postgres from "postgres";
 import { createRemoteJWKSet, jwtVerify, SignJWT } from "jose";
+import { handleHallPoll, handleHallSocket, HallLive } from "./hall-live.js";
 var AUTH_BASE = "https://ep-mute-sky-zantnre1.neonauth.c-2.eu-west-2.aws.neon.tech/neondb/auth";
 var jwks = createRemoteJWKSet(new URL(AUTH_BASE + "/.well-known/jwks.json"));
 var ALLOWED_ORIGINS = new Set(["https://drmohamedalaa90.github.io", "https://acl-google-test.pages.dev"]);
@@ -111,6 +112,7 @@ var index_default = {
   async fetch(request, env) {
     const url = new URL(request.url);
     const origin = request.headers.get("Origin") || "";
+    if (url.pathname === "/live/hall") return handleHallSocket(request, env, url, ALLOWED_ORIGINS);
     if (request.method === "OPTIONS") {
       if (!ALLOWED_ORIGINS.has(origin)) return new Response(null, { status: 403 });
       return new Response(null, {
@@ -123,10 +125,10 @@ var index_default = {
         }
       });
     }
-    if (request.method === "POST" && !["/auth/legacy-login", "/auth/recovery/redeem", "/auth/recovery/admin", "/learning/course/edit", "/learning/native-quiz", "/learning/ecg-lab", "/learning/media", "/learning/special-courses"].includes(url.pathname)) return reply({ error: "method_not_allowed" }, 405, origin);
+    if (request.method === "POST" && !["/auth/legacy-login", "/auth/recovery/redeem", "/auth/recovery/admin", "/learning/course/edit", "/learning/native-quiz", "/learning/ecg-lab", "/learning/media", "/learning/special-courses", "/learning/hall-poll"].includes(url.pathname)) return reply({ error: "method_not_allowed" }, 405, origin);
     if (request.method !== "GET" && request.method !== "POST") return reply({ error: "method_not_allowed" }, 405, origin);
     if (request.method === "POST" && !ALLOWED_ORIGINS.has(origin)) return reply({ error: "origin_forbidden" }, 403, origin);
-    if (url.pathname !== "/health" && url.pathname !== "/auth/me" && url.pathname !== "/admin/students" && url.pathname !== "/admin/learning-summary" && url.pathname !== "/ecg/hall" && url.pathname !== "/ecg/rooms" && url.pathname !== "/auth/legacy-login" && url.pathname !== "/auth/recovery/redeem" && url.pathname !== "/auth/recovery/admin" && url.pathname !== "/learning/course" && url.pathname !== "/learning/modules" && url.pathname !== "/learning/attempts" && url.pathname !== "/learning/special-courses" && url.pathname !== "/learning/forum" && url.pathname !== "/learning/course/edit" && url.pathname !== "/learning/native-quiz" && url.pathname !== "/learning/ecg-lab" && url.pathname !== "/learning/media")
+    if (url.pathname !== "/health" && url.pathname !== "/auth/me" && url.pathname !== "/admin/students" && url.pathname !== "/admin/learning-summary" && url.pathname !== "/ecg/hall" && url.pathname !== "/ecg/rooms" && url.pathname !== "/auth/legacy-login" && url.pathname !== "/auth/recovery/redeem" && url.pathname !== "/auth/recovery/admin" && url.pathname !== "/learning/course" && url.pathname !== "/learning/modules" && url.pathname !== "/learning/attempts" && url.pathname !== "/learning/special-courses" && url.pathname !== "/learning/forum" && url.pathname !== "/learning/course/edit" && url.pathname !== "/learning/native-quiz" && url.pathname !== "/learning/ecg-lab" && url.pathname !== "/learning/media" && url.pathname !== "/learning/hall-poll")
       return reply({ error: "not_found" }, 404, origin);
     const connectionString = env.DATABASE_URL || env.ACL_DB?.connectionString;
     if (!connectionString) return reply({ error: "database_not_configured" }, 503, origin);
@@ -868,6 +870,18 @@ var index_default = {
         const rows = await sql`SELECT payload FROM public.quiz_attempts WHERE payload->>'user_id' = ${links[0].profile_id} LIMIT 1000`;
         return reply({ attempts: rows.map((r) => r.payload) }, 200, origin);
       }
+      if (url.pathname === "/learning/hall-poll") {
+        // Live questions in the Visitors' Hall (see hall-live.js).
+        let adminCache = null;
+        const isAdmin = async () => {
+          if (adminCache === null) {
+            const [owner] = await sql`SELECT 1 FROM acl_migration.member_identity_map WHERE legacy_user_id::text=${String(links[0].profile_id)} AND lower(email)='drmohamedalaa90@gmail.com' LIMIT 1`;
+            adminCache = links[0].role === "admin" && !!owner;
+          }
+          return adminCache;
+        };
+        return await handleHallPoll({ request, url, sql, links, env, origin, reply, isAdmin });
+      }
       if (url.pathname === "/learning/special-courses" && request.method === "POST") {
         // Members unlock a special course with its passcode and receive a unique theater seat.
         let body;
@@ -978,4 +992,5 @@ var index_default = {
     }
   }
 };
+export { HallLive };
 export default index_default;

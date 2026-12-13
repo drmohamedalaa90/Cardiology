@@ -1,0 +1,332 @@
+// Live questions in a special course's Visitors' Hall.
+//
+// HTTP  /learning/hall-poll  — the admin prepares, sends and reveals questions; members answer.
+// WS    /live/hall           — every open course page keeps one WebSocket to a Durable Object
+//                              per course, which pushes the question state the moment it changes.
+//                              Pages fall back to slow polling only if the socket drops.
+import { DurableObject } from "cloudflare:workers";
+import { SignJWT, jwtVerify } from "jose";
+
+const MODULE_RE = /^basic-special-[a-z0-9-]{20,80}$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const IMAGE_RE = /^https:\/\/pub-[a-z0-9]+\.r2\.dev\/uploads\/[A-Za-z0-9/_.-]+$/;
+const LIST_KINDS = { fast: 10, all: 500, correct: 500 };
+
+function cleanText(value, max) {
+  return String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+}
+
+// What every member's screen may see. The correct answer and the vote counts stay
+// on the server until the admin reveals them.
+export function publicPoll(p) {
+  if (!p) return null;
+  const correct = Array.isArray(p.correct) ? p.correct.map(Number) : [];
+  return {
+    id: p.id,
+    session_number: p.session_number,
+    question: p.question,
+    options: p.options,
+    image_url: p.image_url || null,
+    status: p.status,
+    reveal: p.reveal,
+    display: p.display,
+    responders: Number(p.responders || 0),
+    counts: p.reveal !== "none" ? p.counts : null,
+    correct: p.reveal === "answer" ? correct : null,
+    has_correct: correct.length > 0
+  };
+}
+
+async function currentPoll(sql, moduleId) {
+  const [p] = await sql`
+    SELECT p.id, p.session_number, p.question, p.options, p.correct, p.image_url, p.status, p.reveal, p.display,
+      (SELECT count(*)::int FROM public.hall_poll_responses r WHERE r.poll_id = p.id) AS responders,
+      (SELECT coalesce(jsonb_agg(x.c ORDER BY x.i), '[]'::jsonb) FROM (
+         SELECT g.i, (SELECT count(*)::int FROM public.hall_poll_responses r WHERE r.poll_id = p.id AND r.selected = g.i) AS c
+         FROM generate_series(0, jsonb_array_length(p.options) - 1) AS g(i)) x) AS counts
+    FROM public.hall_polls p WHERE p.module_id = ${moduleId} AND p.is_current LIMIT 1`;
+  return p || null;
+}
+
+async function broadcast(env, moduleId, poll, kind = "state") {
+  if (!env.HALL_LIVE) return;
+  try {
+    const stub = env.HALL_LIVE.get(env.HALL_LIVE.idFromName(moduleId));
+    await stub.fetch("https://hall-live/broadcast", { method: "POST", body: JSON.stringify({ kind, poll: publicPoll(poll) }) });
+  } catch (error) {
+    console.error("hall broadcast failed", error?.message);
+  }
+}
+
+function ticketKey(env) {
+  return new TextEncoder().encode(env.AUTH_SESSION_SECRET);
+}
+
+// WebSocket entry: checked before any database connection is opened.
+export async function handleHallSocket(request, env, url, allowedOrigins) {
+  if ((request.headers.get("Upgrade") || "").toLowerCase() !== "websocket") return new Response("Expected WebSocket", { status: 426 });
+  if (!allowedOrigins.has(request.headers.get("Origin") || "")) return new Response("Forbidden", { status: 403 });
+  const moduleId = url.searchParams.get("module") || "", ticket = url.searchParams.get("ticket") || "";
+  if (!MODULE_RE.test(moduleId) || !env.HALL_LIVE || !env.AUTH_SESSION_SECRET) return new Response("Bad request", { status: 400 });
+  try {
+    const { payload } = await jwtVerify(ticket, ticketKey(env), { issuer: "acl-neon-api", audience: "acl-hall-live", algorithms: ["HS256"] });
+    if (payload.mod !== moduleId) throw new Error("wrong course");
+  } catch {
+    return new Response("Unauthorized", { status: 401 });
+  }
+  return env.HALL_LIVE.get(env.HALL_LIVE.idFromName(moduleId)).fetch(request);
+}
+
+export async function handleHallPoll({ request, url, sql, links, env, origin, reply, isAdmin }) {
+  const userId = String(links[0].profile_id);
+  let body = {};
+  if (request.method === "POST") {
+    try {
+      body = await request.json();
+    } catch {
+      return reply({ error: "invalid_json" }, 400, origin);
+    }
+  }
+  const moduleId = String(request.method === "GET" ? url.searchParams.get("module") || "" : body.module_id || "");
+  if (!MODULE_RE.test(moduleId)) return reply({ error: "invalid_course" }, 400, origin);
+  const admin = await isAdmin();
+  let seat = null;
+  if (!admin) {
+    [seat] = await sql`SELECT seat_number FROM public.special_course_seats WHERE module_id = ${moduleId} AND user_id = ${userId}`;
+    if (!seat) return reply({ error: "not_enrolled", message: "Unlock this course first to join the live questions." }, 403, origin);
+  }
+  const adminOnly = () => reply({ error: "admin_required", message: "Only the course admin can do this." }, 403, origin);
+  const pollOfCourse = async (id) => {
+    if (!UUID_RE.test(String(id || ""))) return null;
+    const [p] = await sql`SELECT * FROM public.hall_polls WHERE id = ${id} AND module_id = ${moduleId}`;
+    return p || null;
+  };
+
+  if (request.method === "GET") {
+    const list = url.searchParams.get("list");
+    if (list) {
+      if (!admin) return adminOnly();
+      if (!LIST_KINDS[list]) return reply({ error: "invalid_list" }, 400, origin);
+      const poll = await pollOfCourse(url.searchParams.get("poll"));
+      if (!poll) return reply({ error: "question_not_found" }, 404, origin);
+      const hasCorrect = Array.isArray(poll.correct) && poll.correct.length > 0;
+      const onlyCorrect = list === "correct" || (list === "fast" && hasCorrect);
+      const rows = await sql`
+        SELECT r.selected, r.is_correct, r.response_ms, coalesce(nullif(p.payload->>'full_name', ''), 'ACL member') AS name, s.seat_number
+        FROM public.hall_poll_responses r
+        LEFT JOIN public.profiles p ON p.id = r.user_id
+        LEFT JOIN public.special_course_seats s ON s.module_id = ${moduleId} AND s.user_id = r.user_id
+        WHERE r.poll_id = ${poll.id} AND (${!onlyCorrect} OR r.is_correct)
+        ORDER BY r.response_ms, r.responded_at LIMIT ${LIST_KINDS[list]}`;
+      return reply({ list, has_correct: hasCorrect, rows }, 200, origin);
+    }
+    if (url.searchParams.get("bank")) {
+      if (!admin) return adminOnly();
+      const sessions = await sql`
+        SELECT (payload->>'session_number')::int AS session_number, payload->>'title' AS title
+        FROM public.special_course_sessions WHERE payload->>'module_id' = ${moduleId}
+        ORDER BY coalesce((payload->>'display_order')::int, (payload->>'session_number')::int)`;
+      const polls = await sql`
+        SELECT p.id, p.session_number, p.question, p.options, p.correct, p.image_url, p.status, p.reveal, p.is_current, p.display_order,
+          (SELECT count(*)::int FROM public.hall_poll_responses r WHERE r.poll_id = p.id) AS responders,
+          (SELECT count(*)::int FROM public.hall_poll_responses r WHERE r.poll_id = p.id AND r.is_correct) AS correct_count
+        FROM public.hall_polls p WHERE p.module_id = ${moduleId}
+        ORDER BY p.session_number, p.display_order, p.created_at`;
+      return reply({ sessions, polls }, 200, origin);
+    }
+    const poll = await currentPoll(sql, moduleId);
+    let me = null;
+    if (poll && !admin) {
+      const [r] = await sql`SELECT selected, response_ms FROM public.hall_poll_responses WHERE poll_id = ${poll.id} AND user_id = ${userId}`;
+      if (r) me = { selected: r.selected, response_ms: r.response_ms };
+    }
+    return reply({ admin, poll: publicPoll(poll), me, key: admin && poll ? poll.correct : undefined }, 200, origin);
+  }
+
+  const action = String(body.action || "");
+  if (action === "ticket") {
+    if (!env.HALL_LIVE || !env.AUTH_SESSION_SECRET) return reply({ error: "live_not_configured" }, 503, origin);
+    const ticket = await new SignJWT({ mod: moduleId }).setProtectedHeader({ alg: "HS256" }).setSubject(userId)
+      .setIssuer("acl-neon-api").setAudience("acl-hall-live").setIssuedAt().setExpirationTime("2m").sign(ticketKey(env));
+    return reply({ ws_url: `wss://${url.host}/live/hall?module=${encodeURIComponent(moduleId)}&ticket=${encodeURIComponent(ticket)}` }, 200, origin);
+  }
+
+  if (action === "answer") {
+    if (admin) return reply({ error: "admins_do_not_answer", message: "Admins run the question; members answer it." }, 400, origin);
+    const poll = await pollOfCourse(body.poll_id);
+    if (!poll || !poll.is_current) return reply({ error: "question_not_live", message: "This question is no longer on screen." }, 409, origin);
+    if (poll.status !== "open") return reply({ error: "answers_closed", message: "Answers are closed for this question." }, 409, origin);
+    const selected = Number(body.selected);
+    if (!Number.isInteger(selected) || selected < 0 || selected >= poll.options.length) return reply({ error: "invalid_choice" }, 400, origin);
+    const correct = Array.isArray(poll.correct) ? poll.correct.map(Number) : [];
+    const isCorrect = correct.length ? correct.includes(selected) : null;
+    const inserted = await sql`
+      INSERT INTO public.hall_poll_responses (poll_id, user_id, selected, is_correct, response_ms)
+      VALUES (${poll.id}, ${userId}, ${selected}, ${isCorrect},
+              (SELECT greatest(0, least(2147483647, floor(extract(epoch FROM (now() - coalesce(opened_at, now()))) * 1000)))::int FROM public.hall_polls WHERE id = ${poll.id}))
+      ON CONFLICT (poll_id, user_id) DO NOTHING
+      RETURNING selected, response_ms`;
+    if (!inserted.length) {
+      const [mine] = await sql`SELECT selected, response_ms FROM public.hall_poll_responses WHERE poll_id = ${poll.id} AND user_id = ${userId}`;
+      return reply({ ok: true, already: true, me: mine }, 200, origin);
+    }
+    await broadcast(env, moduleId, await currentPoll(sql, moduleId), "count");
+    return reply({ ok: true, me: inserted[0] }, 200, origin);
+  }
+
+  if (!admin) return adminOnly();
+
+  if (action === "save") {
+    const question = cleanText(body.question, 600);
+    const options = Array.isArray(body.options) ? body.options.map((o) => cleanText(o, 200)).filter(Boolean) : [];
+    const sessionNumber = Number(body.session_number);
+    const correct = Array.isArray(body.correct) ? [...new Set(body.correct.map(Number))].filter((i) => Number.isInteger(i) && i >= 0 && i < options.length).slice(0, 1) : [];
+    const imageUrl = body.image_url ? String(body.image_url) : null;
+    if (!question) return reply({ error: "question_required", message: "Write the question first." }, 400, origin);
+    if (options.length < 2 || options.length > 6) return reply({ error: "choices_required", message: "Give between 2 and 6 choices." }, 400, origin);
+    if (!Number.isInteger(sessionNumber) || sessionNumber < 1 || sessionNumber > 50) return reply({ error: "session_required", message: "Choose a session." }, 400, origin);
+    if (imageUrl && !IMAGE_RE.test(imageUrl)) return reply({ error: "invalid_image", message: "Upload the image again." }, 400, origin);
+    let saved;
+    if (body.id) {
+      const existing = await pollOfCourse(body.id);
+      if (!existing) return reply({ error: "question_not_found" }, 404, origin);
+      const [{ n }] = await sql`SELECT count(*)::int AS n FROM public.hall_poll_responses WHERE poll_id = ${existing.id}`;
+      if (n > 0 && options.length !== existing.options.length)
+        return reply({ error: "choices_locked", message: "Members already answered this question, so the number of choices cannot change." }, 409, origin);
+      [saved] = await sql`
+        UPDATE public.hall_polls SET session_number = ${sessionNumber}, question = ${question}, options = ${sql.json(options)},
+          correct = ${sql.json(correct)}, image_url = ${imageUrl}, updated_at = now()
+        WHERE id = ${existing.id} RETURNING id, is_current`;
+      // Re-mark existing answers if the admin corrected the answer key.
+      await sql`UPDATE public.hall_poll_responses SET is_correct = CASE WHEN ${correct.length} = 0 THEN NULL ELSE ${sql.json(correct)}::jsonb @> to_jsonb(selected) END WHERE poll_id = ${saved.id}`;
+      if (saved.is_current) await broadcast(env, moduleId, await currentPoll(sql, moduleId));
+    } else {
+      [saved] = await sql`
+        INSERT INTO public.hall_polls (module_id, session_number, question, options, correct, image_url, display_order, created_by)
+        VALUES (${moduleId}, ${sessionNumber}, ${question}, ${sql.json(options)}, ${sql.json(correct)}, ${imageUrl},
+          (SELECT coalesce(max(display_order), 0) + 1 FROM public.hall_polls WHERE module_id = ${moduleId} AND session_number = ${sessionNumber}), ${userId})
+        RETURNING id`;
+    }
+    return reply({ ok: true, id: saved.id }, 200, origin);
+  }
+
+  if (action === "delete") {
+    const poll = await pollOfCourse(body.id);
+    if (!poll) return reply({ error: "question_not_found" }, 404, origin);
+    const [{ n }] = await sql`SELECT count(*)::int AS n FROM public.hall_poll_responses WHERE poll_id = ${poll.id}`;
+    if (n > 0 || poll.is_current) return reply({ error: "question_has_answers", message: "This question has been used, so it stays in the session history." }, 409, origin);
+    await sql`DELETE FROM public.hall_polls WHERE id = ${poll.id} AND module_id = ${moduleId}`;
+    return reply({ ok: true }, 200, origin);
+  }
+
+  if (action === "send") {
+    // reopen=false puts a finished question back on screen with its saved results, without accepting answers.
+    const poll = await pollOfCourse(body.id);
+    if (!poll) return reply({ error: "question_not_found" }, 404, origin);
+    const reopen = body.reopen !== false;
+    await sql.begin(async (tx) => {
+      await tx`UPDATE public.hall_polls SET is_current = false, display = 'none',
+                 status = CASE WHEN status = 'open' THEN 'closed' ELSE status END, updated_at = now()
+               WHERE module_id = ${moduleId} AND is_current AND id <> ${poll.id}`;
+      await tx`UPDATE public.hall_polls SET is_current = true, display = 'none', updated_at = now(),
+                 status = ${reopen ? "open" : "closed"}, reveal = ${reopen ? "none" : "results"},
+                 opened_at = CASE WHEN EXISTS (SELECT 1 FROM public.hall_poll_responses r WHERE r.poll_id = ${poll.id})
+                                  THEN coalesce(opened_at, now()) ELSE now() END
+               WHERE id = ${poll.id}`;
+    });
+    await broadcast(env, moduleId, await currentPoll(sql, moduleId));
+    return reply({ ok: true }, 200, origin);
+  }
+
+  if (action === "control") {
+    const poll = await pollOfCourse(body.id);
+    if (!poll || !poll.is_current) return reply({ error: "question_not_live", message: "This question is no longer on screen." }, 409, origin);
+    const op = String(body.op || "");
+    const hasCorrect = Array.isArray(poll.correct) && poll.correct.length > 0;
+    if (op === "close") await sql`UPDATE public.hall_polls SET status = 'closed', updated_at = now() WHERE id = ${poll.id}`;
+    else if (op === "open") await sql`UPDATE public.hall_polls SET status = 'open', reveal = 'none', updated_at = now() WHERE id = ${poll.id}`;
+    else if (op === "results") await sql`UPDATE public.hall_polls SET status = 'closed', reveal = 'results', updated_at = now() WHERE id = ${poll.id}`;
+    else if (op === "answer") {
+      if (!hasCorrect) return reply({ error: "no_correct_answer", message: "This question has no correct answer set. Edit it to mark one." }, 400, origin);
+      await sql`UPDATE public.hall_polls SET status = 'closed', reveal = 'answer', updated_at = now() WHERE id = ${poll.id}`;
+    } else if (op === "hide") await sql`UPDATE public.hall_polls SET reveal = 'none', updated_at = now() WHERE id = ${poll.id}`;
+    else if (op === "display") {
+      const display = String(body.display || "none");
+      if (!["none", "fast", "all", "correct"].includes(display)) return reply({ error: "invalid_display" }, 400, origin);
+      if (display === "correct" && !hasCorrect) return reply({ error: "no_correct_answer", message: "This question has no correct answer set." }, 400, origin);
+      await sql`UPDATE public.hall_polls SET display = ${display}, updated_at = now() WHERE id = ${poll.id}`;
+    } else if (op === "end") {
+      await sql`UPDATE public.hall_polls SET is_current = false, display = 'none', status = 'closed', updated_at = now() WHERE id = ${poll.id}`;
+      await broadcast(env, moduleId, null);
+      return reply({ ok: true }, 200, origin);
+    } else return reply({ error: "invalid_operation" }, 400, origin);
+    await broadcast(env, moduleId, await currentPoll(sql, moduleId));
+    return reply({ ok: true }, 200, origin);
+  }
+
+  return reply({ error: "unsupported_action" }, 400, origin);
+}
+
+// One instance per course. It holds the open sockets (hibernating while idle) and the last state.
+export class HallLive extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.pending = null;
+    this.timer = null;
+    // Keep-alive pings are answered without waking the object.
+    this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+  }
+
+  async fetch(request) {
+    const url = new URL(request.url);
+    if ((request.headers.get("Upgrade") || "").toLowerCase() === "websocket") {
+      const pair = new WebSocketPair();
+      const [client, server] = Object.values(pair);
+      this.ctx.acceptWebSocket(server);
+      const last = await this.ctx.storage.get("last");
+      server.send(JSON.stringify(last || { kind: "state", poll: null }));
+      return new Response(null, { status: 101, webSocket: client });
+    }
+    if (request.method === "POST" && url.pathname === "/broadcast") {
+      const message = await request.json();
+      const state = { kind: "state", poll: message.poll ?? null };
+      await this.ctx.storage.put("last", state);
+      if (message.kind === "count") {
+        // Many members answer at once: send the responder count at most every 600 ms.
+        this.pending = state;
+        if (!this.timer) this.timer = setTimeout(() => {
+          this.timer = null;
+          const next = this.pending;
+          this.pending = null;
+          if (next) this.send(next);
+        }, 600);
+      } else {
+        if (this.timer) clearTimeout(this.timer);
+        this.timer = null;
+        this.pending = null;
+        this.send(state);
+      }
+      return new Response("ok");
+    }
+    return new Response("Not found", { status: 404 });
+  }
+
+  send(state) {
+    const text = JSON.stringify(state);
+    for (const ws of this.ctx.getWebSockets()) {
+      try {
+        ws.send(text);
+      } catch {}
+    }
+  }
+
+  webSocketMessage() {}
+
+  webSocketClose(ws, code) {
+    try {
+      ws.close(code === 1005 ? 1000 : code, "closed");
+    } catch {}
+  }
+
+  webSocketError() {}
+}
