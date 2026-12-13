@@ -14,7 +14,7 @@
   <link rel="apple-touch-icon" sizes="180x180" href="assets/images/acl-apple-touch-icon.png?v=3">
   <title>Special Course | Alexandria Cardiology League</title>
   <link rel="stylesheet" href="assets/css/basic-universal-shell.css?v=20261023-simple">
-  <link rel="stylesheet" href="assets/css/basic-special-course-page.css?v=quiz-door-burgundy-20261110-3">
+  <link rel="stylesheet" href="assets/css/basic-special-course-page.css?v=admin-popup-20261213">
   <link rel="stylesheet" href="assets/css/acl-quiz-room-cards.css?v=20261212-scroll">
   <link rel="stylesheet" href="assets/css/acl-standard-header.css?v=1">
   <link rel="stylesheet" href="assets/css/basic-module-forum.css?v=3">
@@ -54,11 +54,11 @@
 
     <details id="scpHallSection" class="scp-hall-section" data-persist-details="visitors-hall">
       <summary class="scp-hall-head">
-        <div><span>ECG DEMYSTIFIED COMMUNITY</span><h2 id="scpHallTitle">Visitors’ Hall</h2><p>Every course member has a numbered seat.</p></div>
+        <div><span id="scpHallKicker">COURSE COMMUNITY</span><h2 id="scpHallTitle">Visitors’ Hall</h2><p>Every course member has a numbered seat.</p></div>
         <div class="scp-hall-counter"><strong id="scpHallOccupied">0</strong><span>of 200 seats occupied</span></div>
       <button id="scpResetAsked" class="scp-reset-asked" type="button" hidden>Reset questioning round</button></summary>
       <div class="scp-hall-body"><div class="scp-auditorium-wrap">
-        <div class="scp-auditorium-stage"><span>ECG DEMYSTIFIED 2026</span><i></i></div>
+        <div class="scp-auditorium-stage"><span id="scpHallStage">ACL SPECIAL COURSE</span><i></i></div>
         <div id="scpVisitorsHall" class="scp-auditorium" aria-label="Course members seating plan"><div class="scp-empty">Opening the hall…</div></div>
       </div>
       <p class="scp-hall-hint">Tap an occupied chair to see the member’s name and stars.</p></div>
@@ -86,6 +86,8 @@
       </div>
 
       <aside id="scpAdmin" class="scp-admin" hidden>
+       <div class="scp-admin-dialog" role="dialog" aria-modal="true" aria-labelledby="scpAdminTitle">
+        <div class="scp-admin-dialog-head"><div><span>COURSE ADMIN</span><strong id="scpAdminTitle">Admin tools</strong></div><button id="scpAdminClose" type="button" aria-label="Close admin tools">×</button></div>
         <details data-persist-details="admin-sessions" open>
           <summary><span>ADMIN EDITOR</span><strong>Session rooms</strong></summary>
           <div class="scp-admin-panel">
@@ -140,7 +142,9 @@
             </form>
           </div>
         </details>
+       </div>
       </aside>
+      <button id="scpAdminOpen" class="scp-admin-open" type="button" hidden aria-haspopup="dialog" aria-controls="scpAdmin">⚙ Admin tools</button>
     </section>
   </main>
 

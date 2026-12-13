@@ -28,6 +28,7 @@ document.addEventListener("keydown",event=>{
   cancel?.click();
   return;
  }
+ if($("scpAdmin")?.classList.contains("is-open")){event.preventDefault();event.stopImmediatePropagation();closeAdminTools();return}
  const modalIds=["scpAlbumModal","scpAttendanceReviewModal","scpVoteModal","scpRoomModal","scpSeatCard"];
  for(const id of modalIds){
   const modal=$(id);
@@ -41,6 +42,12 @@ document.addEventListener("keydown",event=>{
   return;
  }
 },true);
+// All admin editor tools live in one pop-up window opened from the "Admin tools" button.
+function openAdminTools(section){const box=$("scpAdmin");if(!box||box.hidden)return;box.classList.add("is-open");document.body.classList.add("scp-admin-locked");if(section){const d=box.querySelector(`details[data-persist-details="${section}"]`);if(d)d.open=true}setTimeout(()=>box.querySelector("#scpAdminClose")?.focus(),0)}
+function closeAdminTools(){const box=$("scpAdmin");if(!box)return;box.classList.remove("is-open");document.body.classList.remove("scp-admin-locked");$("scpAdminOpen")?.focus()}
+$("scpAdminOpen")?.addEventListener("click",()=>openAdminTools());
+$("scpAdminClose")?.addEventListener("click",closeAdminTools);
+$("scpAdmin")?.addEventListener("click",event=>{if(event.target===event.currentTarget)closeAdminTools()});
 const editorHomes = new WeakMap();
 function setPopupEditor(form,kind,enabled){
  if(!form)return;
@@ -156,12 +163,15 @@ function preloadCourseImages(){for(const item of state?.items||[]){if(!item.cove
 function render() {
   const course = state.course;
   $("scpTitle").textContent = course.title;
+  if($("scpHallKicker"))$("scpHallKicker").textContent=String(course.title||"Course").toUpperCase()+" COMMUNITY";
+  if($("scpHallStage"))$("scpHallStage").textContent=String(course.title||"ACL special course").toUpperCase();
   $("scpDescription").textContent = course.description || "";
   $("scpCertificateCourse").textContent = course.title;
   $("scpCandidateName").textContent = state.candidate_name || "ACL Candidate";
   if (course.cover_image_url) $("scpCover").style.backgroundImage = `url("${course.cover_image_url}"),url("assets/images/acl-share-preview-20261024.png")`;
   if (course.logo_url) $("scpLogo").innerHTML = `<img src="${esc(course.logo_url)}" alt="${esc(course.title)} logo" onerror="this.onerror=null;this.src=\'assets/images/acl-header-mark.svg\'">`;
   $("scpAdmin").hidden = !state.admin;
+  $("scpAdminOpen").hidden = !state.admin;
 
   const list = sessions();
   $("scpContent").innerHTML = list.length ? list.map((session, index) => {
@@ -465,6 +475,7 @@ function openSession(session = null,popup=false) {
   editingSession = session;
   $("scpSessionForm").hidden = false;
   setPopupEditor($("scpSessionForm"),"session",popup || !$("scpRoomModal")?.hidden);
+  if(!$("scpSessionForm").classList.contains("is-popup-editor"))openAdminTools("admin-sessions");
   $("scpSessionId").value = session?.id || "";
   $("scpSessionNumber").value = session?.session_number || sessions().length + 1;
   $("scpSessionTitle").value = session?.title || "";
@@ -481,6 +492,7 @@ function openItem(item = null, preferredSession = "",popup=false) {
   editorReturnRoom=popup?(preferredSession||activeSessionId):null;
   $("scpItemForm").hidden = false;
   setPopupEditor($("scpItemForm"),"item",popup || !$("scpRoomModal")?.hidden);
+  if(!$("scpItemForm").classList.contains("is-popup-editor"))openAdminTools("admin-content");
   $("scpItemId").value = item?.id || "";
   populateSessionSelect(item?.session_id || preferredSession || activeSessionId || sessions()[0].id);
   $("scpItemType").value = item?.item_type || "lecture";
@@ -635,14 +647,16 @@ load().catch(error => {
   // Display the read-only course navigation and a clear connection warning instead.
   // Keep the lecture navigation visible even if the authenticated API is temporarily unreachable.
   // This fallback is read-only; it never fabricates member records or writes attendance.
-  const safeRooms=[
+  // The offline room list below is ECG Demystified's; other courses show their title only.
+  const isEcgCourse=courseId==="basic-special-3d7c42c2-fb4e-44ab-bc7d-09c59992660c";
+  const safeRooms=!isEcgCourse?[]:[
     ["5c8e475c-cfde-4796-abdd-dea69fc4c941",1,"ECG Reading Fundamentals"],
     ["c55f475d-b2be-4e8f-8380-40e6825749bd",2,"Normal ECG interpretation"],
     ["6c189730-082d-4c50-98a3-e4a3ebd97fa6",3,"Abnormal ECG & Arrhythmia Schemes"],
     ["f42a8b5c-8e61-4947-ab19-3cd068c80d78",4,"Final Quiz and Course Summary"],
     ["71c34507-5ac0-4ba8-9f03-2bac95f57bbe",5,"Quiz Room"]
   ];
-  state={course:{title:"ECG Demystified 2026",description:"A practical ECG course for medical interns."},
+  state={course:isEcgCourse?{title:"ECG Demystified 2026",description:"A practical ECG course for medical interns."}:{title:"ACL special course",description:""},
     sessions:safeRooms.map(([id,session_number,title])=>({id,session_number,title,display_order:session_number,is_active:true})),
     items:[],admin:false,candidate_name:"ACL Member"};
   hallState={capacity:200,occupied:null,members:[],rooms:[]};

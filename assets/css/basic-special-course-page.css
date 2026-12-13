@@ -124,3 +124,21 @@ body>.scp-admin-form.is-popup-editor:not([hidden]){position:fixed!important;z-in
  box-shadow:inset -14px 0 18px rgba(20,0,9,.28),0 10px 22px rgba(80,10,40,.25) !important;
  color:#fff3ed !important;
 }
+
+/* Admin tools: one pop-up window instead of a sidebar (all special courses). */
+.scp-layout{grid-template-columns:minmax(0,1fr)!important}
+.scp-admin{position:fixed!important;inset:0;z-index:5000;display:none!important;align-items:center;justify-content:center;padding:16px;background:rgba(40,26,4,.5);backdrop-filter:blur(3px)}
+.scp-admin.is-open:not([hidden]){display:flex!important}
+.scp-admin-dialog{display:grid;gap:10px;width:min(580px,100%);max-height:calc(100dvh - 32px);overflow:auto;padding:16px;border:1px solid #d9bd6c;border-radius:22px;background:#f8f1e1;box-shadow:0 30px 80px rgba(40,26,4,.4)}
+.scp-admin-dialog-head{position:sticky;top:-16px;z-index:1;display:flex;align-items:center;justify-content:space-between;gap:12px;margin:-16px -16px 0;padding:14px 16px;background:#f8f1e1;border-bottom:1px solid #e6d29a}
+.scp-admin-dialog-head span{display:block;color:#8a5d08;font-size:.58rem;font-weight:950;letter-spacing:.14em}
+.scp-admin-dialog-head strong{color:#4c350b;font-size:1.1rem}
+#scpAdminClose{width:36px;height:36px;border:1px solid #d9bd6c;border-radius:50%;background:#fffaf0;color:#4c350b;font-size:1.3rem;line-height:1;cursor:pointer}
+.scp-admin-open{position:fixed;right:18px;bottom:18px;z-index:4000;padding:12px 18px;border:0;border-radius:999px;background:linear-gradient(135deg,#8a5d08,#6b4706);color:#fff;font-weight:900;font-size:.85rem;box-shadow:0 10px 28px rgba(76,53,11,.35);cursor:pointer}
+.scp-admin-open[hidden]{display:none}
+.scp-admin-open:hover{filter:brightness(1.1)}
+body.scp-admin-locked{overflow:hidden}
+@media(max-width:600px){.scp-admin{padding:8px;align-items:flex-end}.scp-admin-dialog{max-height:calc(100dvh - 16px);border-radius:20px 20px 14px 14px}.scp-admin-open{right:12px;bottom:12px;padding:10px 15px}}
+@media print{.scp-admin-open{display:none!important}}
+.scp-admin details{position:relative}
+.scp-admin{align-self:stretch!important;justify-self:stretch!important;width:auto!important;height:auto!important}
