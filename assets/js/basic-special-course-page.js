@@ -395,6 +395,8 @@ function openRoom(id) {
   const isQuizRoom=/quiz\s*room/i.test(String(session.title||"")) || Number(session.session_number)===5;
   if(isQuizRoom){
     const arenaUrl="acl-quiz-arena.html?course="+encodeURIComponent(courseId);
+    // The Interactive ECG Lab belongs to ECG Demystified only; other special courses show just their quizzes.
+    const hasEcgLab=courseId==="basic-special-3d7c42c2-fb4e-44ab-bc7d-09c59992660c";
     const quizCard=(key,icon,title,desc)=>`<article class="acl-quiz-entry-card quiz" data-quiz-card="${key}">
         <div><div class="acl-entry-graphic" aria-hidden="true">${icon}</div><h3>${title}</h3><p>${desc}</p><p class="acl-quiz-card-status" data-quiz-status="${key}" role="status">Checking…</p></div>
         <a href="${arenaUrl}&quiz=${key}" class="acl-entry-link" data-quiz-link="${key}">OPEN →</a>
@@ -402,16 +404,16 @@ function openRoom(id) {
     $("scpRoomItems").innerHTML=`<div class="acl-quiz-entry-grid" aria-label="Quiz Room activities">
       ${quizCard("final-ecg","♥","FINAL QUIZ · ECG DIAGNOSIS","15 ECGs · Type your diagnosis · Reviewed by the administrator")}
       ${quizCard("final-mcq","◆","FINAL QUIZ · MCQ","Four choices · Individual timer · Integrity rules")}
-      ${quizCard("halfway","◇","HALFWAY QUIZ","Completed checkpoint · Your saved result")}
+      ${quizCard("halfway","◇","HALFWAY QUIZ",hasEcgLab?"Completed checkpoint · Your saved result":"Mid-course checkpoint · Four choices")}
       ${quizCard("test-ecg","✓","TEST QUIZ · ECG","Practice run · Check that you can open, type and submit")}
-      <article class="acl-quiz-entry-card ecg" id="aclEcgCard">
+      ${hasEcgLab?`<article class="acl-quiz-entry-card ecg" id="aclEcgCard">
         <div><div class="acl-entry-graphic" aria-hidden="true">♥</div><h3>INTERACTIVE ECG INTERPRETATION</h3><p>10 ECGs · Step-by-step interpretation · Practice &amp; Test</p></div>
         <div><div class="acl-ecg-access-row"><span id="aclEcgStatus" class="acl-ecg-status" role="status">CHECKING ACCESS…</span><button id="aclEcgLockToggle" class="acl-ecg-admin-lock" type="button" hidden>Lock ECG Lab</button></div>
         <a id="aclEcgGo" class="acl-entry-link" aria-disabled="true">CHECKING ACCESS…</a>
         <p class="acl-ecg-error" id="aclEcgError" role="alert"></p></div>
-      </article>
+      </article>`:""}
     </div>`;
-    void refreshEcgAccess(id);
+    if(hasEcgLab)void refreshEcgAccess(id);
     void refreshQuizCards(id);
   }
   $("bmForum").hidden=isQuizRoom;

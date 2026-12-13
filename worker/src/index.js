@@ -123,7 +123,7 @@ var index_default = {
         }
       });
     }
-    if (request.method === "POST" && !["/auth/legacy-login", "/auth/recovery/redeem", "/auth/recovery/admin", "/learning/course/edit", "/learning/native-quiz", "/learning/ecg-lab", "/learning/media"].includes(url.pathname)) return reply({ error: "method_not_allowed" }, 405, origin);
+    if (request.method === "POST" && !["/auth/legacy-login", "/auth/recovery/redeem", "/auth/recovery/admin", "/learning/course/edit", "/learning/native-quiz", "/learning/ecg-lab", "/learning/media", "/learning/special-courses"].includes(url.pathname)) return reply({ error: "method_not_allowed" }, 405, origin);
     if (request.method !== "GET" && request.method !== "POST") return reply({ error: "method_not_allowed" }, 405, origin);
     if (request.method === "POST" && !ALLOWED_ORIGINS.has(origin)) return reply({ error: "origin_forbidden" }, 403, origin);
     if (url.pathname !== "/health" && url.pathname !== "/auth/me" && url.pathname !== "/admin/students" && url.pathname !== "/admin/learning-summary" && url.pathname !== "/ecg/hall" && url.pathname !== "/ecg/rooms" && url.pathname !== "/auth/legacy-login" && url.pathname !== "/auth/recovery/redeem" && url.pathname !== "/auth/recovery/admin" && url.pathname !== "/learning/course" && url.pathname !== "/learning/modules" && url.pathname !== "/learning/attempts" && url.pathname !== "/learning/special-courses" && url.pathname !== "/learning/forum" && url.pathname !== "/learning/course/edit" && url.pathname !== "/learning/native-quiz" && url.pathname !== "/learning/ecg-lab" && url.pathname !== "/learning/media")
@@ -867,6 +867,43 @@ var index_default = {
       if (url.pathname === "/learning/attempts") {
         const rows = await sql`SELECT payload FROM public.quiz_attempts WHERE payload->>'user_id' = ${links[0].profile_id} LIMIT 1000`;
         return reply({ attempts: rows.map((r) => r.payload) }, 200, origin);
+      }
+      if (url.pathname === "/learning/special-courses" && request.method === "POST") {
+        // Members unlock a special course with its passcode and receive a unique theater seat.
+        let body;
+        try {
+          body = await request.json();
+        } catch {
+          return reply({ error: "invalid_json" }, 400, origin);
+        }
+        if (body?.action !== "unlock") return reply({ error: "unsupported_action" }, 400, origin);
+        const moduleId = String(body.module_id || ""), passcode = String(body.passcode ?? ""), gender = String(body.gender || "").toLowerCase();
+        if (!/^basic-special-[a-z0-9-]{20,80}$/.test(moduleId)) return reply({ error: "invalid_course" }, 400, origin);
+        if (!["male", "female"].includes(gender)) return reply({ error: "choose_gender", message: "Choose male or female first." }, 400, origin);
+        if (passcode.length > 100) return reply({ error: "incorrect_passcode", message: "Incorrect passcode" }, 403, origin);
+        const [courseRow] = await sql`SELECT payload FROM public.modules WHERE id=${moduleId} AND payload->>'is_special_course'='true' AND payload->>'status'='published' AND coalesce(payload->>'is_active','true')<>'false' LIMIT 1`;
+        if (!courseRow) return reply({ error: "course_not_available", message: "This special course is not available." }, 404, origin);
+        const course = courseRow.payload, userId = String(links[0].profile_id);
+        if (course.passcode_required !== false && course.passcode_hash) {
+          const ok = await bcrypt.compare(passcode, String(course.passcode_hash).replace(/^\$2b\$/, "$2a$")).catch(() => false);
+          if (!ok) return reply({ error: "incorrect_passcode", message: "Incorrect passcode" }, 403, origin);
+        }
+        const SEAT_CAPACITY = 200;
+        const seat = await sql.begin(async (tx) => {
+          await tx`SELECT pg_advisory_xact_lock(hashtext(${"acl-seat:" + moduleId}))`;
+          const [existing] = await tx`SELECT seat_number FROM public.special_course_seats WHERE module_id=${moduleId} AND user_id=${userId}`;
+          if (existing) {
+            await tx`UPDATE public.special_course_seats SET payload=payload||${sql.json({ gender })} WHERE module_id=${moduleId} AND user_id=${userId}`;
+            return existing.seat_number;
+          }
+          const [next] = await tx`SELECT coalesce(max(seat_number),0)+1 AS n FROM public.special_course_seats WHERE module_id=${moduleId}`;
+          if (next.n > SEAT_CAPACITY) return null;
+          const payload = { module_id: moduleId, user_id: userId, seat_number: next.n, gender, stars: 0, assigned_at: (/* @__PURE__ */ new Date()).toISOString() };
+          await tx`INSERT INTO public.special_course_seats(module_id,user_id,seat_number,payload) VALUES (${moduleId},${userId},${next.n},${sql.json(payload)})`;
+          return next.n;
+        });
+        if (!seat) return reply({ error: "course_full", message: "All 200 seats in this course are taken." }, 409, origin);
+        return reply({ ok: true, seat_number: seat, gender, launch_path: course.launch_path || "basic-special-course.html?edition=basic&course=" + moduleId }, 200, origin);
       }
       if (url.pathname === "/learning/special-courses") {
         const courses = await sql`SELECT payload FROM public.modules WHERE payload->>'edition'='basic' AND payload->>'is_special_course'='true'`;

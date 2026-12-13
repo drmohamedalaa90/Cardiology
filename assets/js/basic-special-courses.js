@@ -3,7 +3,18 @@ const sp=id=>document.getElementById(id);
 const spEsc=(v="")=>String(v).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 let specialCourses=[],specialAdmin=false,specialEditing=null;
 
-async function specialApi(action,args={}){const {data,error}=await supabaseClient.rpc("acl_special_course_api",{p_action:action,p_args:args});if(error)throw error;return data}
+// Passcode unlock goes to the ACL Worker (production database), which checks the passcode and assigns a seat.
+async function specialUnlock(args){
+ let token=sessionStorage.getItem("aclLegacyToken")||localStorage.getItem("aclLegacyToken");
+ if(!token){const {data}=await supabaseClient.auth.getSession();token=data?.session?.access_token||data?.session?.accessToken||""}
+ if(!token)throw new Error("Please sign in to ACL first.");
+ let response;
+ try{response=await fetch("https://acl-neon-api.drmohamedalaa90.workers.dev/learning/special-courses",{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({action:"unlock",...args})})}catch(e){throw new Error("Could not connect to ACL. Check your internet connection and try again.")}
+ const data=await response.json().catch(()=>({}));
+ if(!response.ok)throw new Error(data.message||(response.status===401?"Your sign-in has expired. Please sign in again.":"Could not unlock the course (HTTP "+response.status+")."));
+ return data;
+}
+async function specialApi(action,args={}){if(action==="unlock")return specialUnlock(args);const {data,error}=await supabaseClient.rpc("acl_special_course_api",{p_action:action,p_args:args});if(error)throw error;return data}
 function specialLaunch(course){return course.launch_path||("basic-special-course.html?edition=basic&course="+encodeURIComponent(course.id))}
 function renderCourseHallShortcut(){const host=sp("basicLaunchCountdown"),course=specialCourses.find(c=>c.released&&c.has_access);if(!host||!course)return;host.classList.add("course-shortcut-active");host.innerHTML=`<a class="basic-course-hall-shortcut" href="${spEsc(specialLaunch(course))}"><span><small>YOUR SPECIAL COURSE</small><strong>Continue ${spEsc(course.title)}</strong></span><b>Open course →</b></a>`;host.setAttribute("aria-label",`Open ${course.title} course page`)}
 function renderSpecialHome(){
