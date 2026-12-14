@@ -1,5 +1,5 @@
 // Public live event page: guests join with their name (no ACL account, no login page).
-import { startLive } from "./acl-live-core.js?v=20261215d";
+import { startLive } from "./acl-live-core.js?v=20261215e";
 
 const API = "https://acl-neon-api.drmohamedalaa90.workers.dev";
 const main = document.getElementById("lpMain");
@@ -92,7 +92,7 @@ async function start() {
     localStorage.removeItem(tokenKey());
     location.reload();
   });
-  await startLive({ api, key: "event-" + eventInfo.id, mode: "page", memberHost: host, waitingHtml, sessionWord: "PART", mediaToken: async () => "" });
+  await startLive({ api, key: "event-" + eventInfo.id, mode: "page", memberHost: host, waitingHtml, sessionWord: "LECTURE", mediaToken: async () => "" });
 }
 
 async function boot() {

@@ -1,6 +1,6 @@
 // Admin page for public live events: create an event, share its link/QR, run its questions.
 import { supabaseClient } from "./supabase-client.js";
-import { startLive } from "./acl-live-core.js?v=20261215d";
+import { startLive } from "./acl-live-core.js?v=20261215e";
 
 const API = "https://acl-neon-api.drmohamedalaa90.workers.dev";
 const PUBLIC_BASE = new URL("live.html", location.href).href.split("?")[0];
@@ -101,7 +101,7 @@ function idleHtml(presenter) {
   return `<div class="lp-join-panel ${presenter ? "is-big" : ""}"><div class="lp-qr">${qrSvg(link)}</div>
     <div class="lp-join-text"><span>JOIN ON YOUR PHONE</span><strong class="lp-join-url">${esc(link.replace(/^https?:\/\//, ""))}</strong>
     <span>OR OPEN live.html AND TYPE THE CODE</span><b class="lp-code">${esc(eventInfo.code)}</b>
-    <p class="lp-joined"><b>${guests}</b> joined</p>${presenter ? "" : `<p class="lp-muted">${eventInfo.is_open ? "" : "Joining is closed. "}Choose a part above, prepare questions on the right, then press <b>Send</b>.</p>`}</div></div>`;
+    <p class="lp-joined"><b>${guests}</b> joined</p>${presenter ? "" : `<p class="lp-muted">${eventInfo.is_open ? "" : "Joining is closed. "}Choose a lecture above, prepare questions on the right, then press <b>Send</b>.</p>`}</div></div>`;
 }
 
 // Small QR + code beside every live question, so late arrivals can still join.
@@ -116,7 +116,7 @@ function joinHtml() {
 async function runEvent() {
   try {
     const live = await startLive({
-      api: eventApi, key: "event-" + eventParam, sessionWord: "PART", idleHtml, joinHtml,
+      api: eventApi, key: "event-" + eventParam, sessionWord: "LECTURE", idleHtml, joinHtml,
       mediaToken: async () => (await tokens())[0] || "",
       onConsoleClose: () => { location.href = "live-admin.html"; },
       headerLinks: '<a class="hlp-head-link" href="live-admin.html">All events</a>'

@@ -372,7 +372,7 @@ export class HallLive extends DurableObject {
 const CODE_RE = /^[A-Z2-9]{6}$/;
 const CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const GUEST_LIMIT = 2000;
-const eventSessions = () => Array.from({ length: 10 }, (_, i) => ({ session_number: i + 1, title: "Part " + (i + 1) }));
+const eventSessions = () => Array.from({ length: 20 }, (_, i) => ({ session_number: i + 1, title: "Lecture " + (i + 1) }));
 const publicEvent = (e) => e && { id: e.id, code: e.code, title: e.title, is_open: e.is_open };
 
 async function guestFromRequest(request, env, sql, event) {
