@@ -125,15 +125,18 @@ export async function livePollCore({ request, url, sql, env, origin, reply, body
       if (!poll) return reply({ error: "question_not_found" }, 404, origin);
       const hasCorrect = Array.isArray(poll.correct) && poll.correct.length > 0;
       const onlyCorrect = list === "correct" || (list === "fast" && hasCorrect);
-      const rows = await sql`
+      const listRows = (correctOnly) => sql`
         SELECT r.selected, r.is_correct, r.response_ms, coalesce(nullif(g.name, ''), nullif(p.payload->>'full_name', ''), 'Participant') AS name, s.seat_number
         FROM public.hall_poll_responses r
         LEFT JOIN public.profiles p ON p.id = r.user_id
         LEFT JOIN public.live_event_guests g ON g.guest_id::text = r.user_id
         LEFT JOIN public.special_course_seats s ON s.module_id = ${moduleId} AND s.user_id = r.user_id
-        WHERE r.poll_id = ${poll.id} AND (${!onlyCorrect} OR r.is_correct)
+        WHERE r.poll_id = ${poll.id} AND (${!correctOnly} OR r.is_correct)
         ORDER BY r.response_ms, r.responded_at LIMIT ${LIST_KINDS[list]}`;
-      return reply({ list, has_correct: hasCorrect, rows }, 200, origin);
+      let rows = await listRows(onlyCorrect), fallback = false;
+      // Nobody chose the correct answer: "Fastest" still shows who answered first.
+      if (list === "fast" && onlyCorrect && !rows.length) { rows = await listRows(false); fallback = rows.length > 0; }
+      return reply({ list, has_correct: hasCorrect, fallback, rows }, 200, origin);
     }
     if (url.searchParams.get("bank")) {
       if (!admin) return adminOnly();

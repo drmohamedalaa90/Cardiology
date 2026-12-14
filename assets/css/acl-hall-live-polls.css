@@ -81,7 +81,7 @@ body.hlp-lock{overflow:hidden}
 .hlp-list h3{margin:0 0 10px;font-size:1rem}
 .hlp-list h3 small{font-weight:600;opacity:.7}
 .hlp-list ol{display:grid;gap:6px;max-height:44vh;margin:0;padding:0;overflow:auto;list-style:none}
-.hlp-list li{display:grid;grid-template-columns:34px 1fr auto auto;align-items:center;gap:10px;padding:7px 10px;border-radius:11px;background:#faf5e8}
+.hlp-list li{display:grid;grid-template-columns:34px 1fr auto auto auto;align-items:center;gap:10px;padding:7px 10px;border-radius:11px;background:#faf5e8}
 .hlp-list li b{display:grid;width:28px;height:28px;place-items:center;border-radius:50%;background:#f1e2b5}
 .hlp-list li:nth-child(-n+3) b{background:#d7ac36;color:#fff}
 .hlp-list li span{font-weight:800}
@@ -147,3 +147,9 @@ body.hlp-lock{overflow:hidden}
 .hlp-console.is-presenter .hlp-controls button.danger{border-color:#9b4a52;color:#ffb3b8}
 .hlp-console.is-presenter .hlp-console-head button{border-color:#2d5884;background:#0c3a69;color:#fff}
 .hlp-console.is-presenter .hlp-choice.is-wrong{opacity:.55}
+/* ✓ / ✗ beside each answer in the responder lists */
+.hlp-mark{display:grid;width:26px;height:26px;place-items:center;border-radius:50%;color:#fff;font-style:normal;font-size:.85rem;font-weight:900;line-height:1}
+.hlp-mark.ok{background:#1f9d5b}
+.hlp-mark.no{background:#d64545}
+.hlp-list li i:empty{width:26px}
+.hlp-console.is-presenter .hlp-mark{width:1.5em;height:1.5em;font-size:.9em}
