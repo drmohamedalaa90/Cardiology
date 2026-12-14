@@ -239,8 +239,8 @@ var index_default = {
         }
         await sql`DELETE FROM acl_migration.login_attempt_limits WHERE attempt_key = ${key}`;
         const remember = body.remember === true;
-        const seconds = remember ? 7 * 86400 : 12 * 3600;
-        const token = await new SignJWT({ acl_profile_id: candidate.profile_id, auth_method: "legacy" }).setProtectedHeader({ alg: "HS256", typ: "JWT" }).setIssuer("acl-neon-api").setAudience("acl-web").setSubject(candidate.legacy_id).setIssuedAt().setExpirationTime(Math.floor(Date.now() / 1e3) + seconds).sign(new TextEncoder().encode(env.AUTH_SESSION_SECRET));
+        const seconds = remember ? 30 * 86400 : 12 * 3600;
+        const token = await new SignJWT({ acl_profile_id: candidate.profile_id, auth_method: "legacy", ...(remember ? { remember: true } : {}) }).setProtectedHeader({ alg: "HS256", typ: "JWT" }).setIssuer("acl-neon-api").setAudience("acl-web").setSubject(candidate.legacy_id).setIssuedAt().setExpirationTime(Math.floor(Date.now() / 1e3) + seconds).sign(new TextEncoder().encode(env.AUTH_SESSION_SECRET));
         return reply({
           authenticated: true,
           token,
@@ -980,9 +980,22 @@ var index_default = {
         `;
         return reply({ summary }, 200, origin);
       }
+      // Sliding sign-in: a remembered password sign-in older than a day is renewed for another
+      // 30 days whenever the member uses ACL, as long as the account is still active.
+      let refreshed_token, expires_in;
+      const remembered = payload.remember === true || Number(payload.exp || 0) - Number(payload.iat || 0) > 86400;
+      if (legacyProfileId && remembered && Number(payload.iat || 0) < Math.floor(Date.now() / 1e3) - 86400) {
+        const [active] = await sql`SELECT 1 FROM acl_migration.member_identity_map
+          WHERE legacy_user_id::text = ${legacyProfileId} AND coalesce(account_status, 'active') = 'active' LIMIT 1`;
+        if (active) {
+          expires_in = 30 * 86400;
+          refreshed_token = await new SignJWT({ acl_profile_id: legacyProfileId, auth_method: "legacy", remember: true }).setProtectedHeader({ alg: "HS256", typ: "JWT" }).setIssuer("acl-neon-api").setAudience("acl-web").setSubject(legacyProfileId).setIssuedAt().setExpirationTime(Math.floor(Date.now() / 1e3) + expires_in).sign(new TextEncoder().encode(env.AUTH_SESSION_SECRET));
+        }
+      }
       return reply({
         authenticated: true,
         linked: true,
+        ...(refreshed_token ? { refreshed_token, expires_in } : {}),
         profile: {
           id: links[0].profile_id,
           full_name: links[0].full_name,

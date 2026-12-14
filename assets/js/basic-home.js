@@ -98,13 +98,24 @@ async function aclRestoreHomeSession(){
       if(result.error)throw result.error;
       if(result.data?.session?.user)return result.data.session;
     }catch(error){lastError=error;}
+    if(window.aclLegacySessionProblem==="expired")break;
     if(attempt<3)await aclWait(500*(attempt+1));
   }
   const legacyToken=sessionStorage.getItem("aclLegacyToken")||localStorage.getItem("aclLegacyToken");
+  if(legacyToken&&window.aclLegacySessionProblem==="expired"){
+    // The saved sign-in really ended: go to sign in instead of leaving a blank page.
+    sessionStorage.removeItem("aclLegacyToken");localStorage.removeItem("aclLegacyToken");
+    location.replace("login.html?expired=1");
+    return null;
+  }
   if(legacyToken){
     // Retain credentials and page while offline. Never show a false logged-in state.
-    const host=document.getElementById("basicAvailableModules");
-    if(host)host.innerHTML='<div class="basic-empty">Reconnecting to your ACL account… Your progress is safe. <button type="button" onclick="location.reload()">Retry connection</button></div>';
+    const note='<div class="basic-empty" role="status">Reconnecting to your ACL account… You are still signed in and your progress is safe. <button type="button" onclick="location.reload()">Retry now</button></div>';
+    const host=document.getElementById("basicAvailableModules")||document.querySelector("main");
+    if(host)host.insertAdjacentHTML("afterbegin",note);
+    // Reload automatically as soon as the connection comes back.
+    window.addEventListener("online",()=>location.reload(),{once:true});
+    setTimeout(()=>{if(!document.hidden)location.reload()},15000);
     throw lastError||new Error("ACL session verification temporarily unavailable");
   }
   location.replace("login.html");

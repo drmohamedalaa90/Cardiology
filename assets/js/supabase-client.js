@@ -18,23 +18,46 @@ const neonClient = createClient({
 const nativeAuth = neonClient.auth;
 const ACL_API = "https://acl-neon-api.drmohamedalaa90.workers.dev";
 function legacyToken() { return sessionStorage.getItem("aclLegacyToken") || localStorage.getItem("aclLegacyToken"); }
+// "expired" when the server rejected the saved sign-in, "offline" when it could not be reached.
+let legacySessionProblem = "";
+const setProblem = (value) => { legacySessionProblem = value; try { window.aclLegacySessionProblem = value; } catch {} };
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function legacySession() {
   const token = legacyToken();
   if (!token) return null;
-  try {
-    const response = await fetch(ACL_API + "/auth/me", {headers:{Authorization:"Bearer " + token}});
-    const result = await response.json();
-    if (!response.ok || !result.authenticated || !result.linked || !result.profile?.id) throw new Error("expired");
+  // A phone waking from idle often has no network for a moment: try a few times before giving up.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let response;
+    try {
+      response = await fetch(ACL_API + "/auth/me", {headers:{Authorization:"Bearer " + token}});
+    } catch {
+      setProblem("offline");
+      if (attempt < 2) await pause(600 * (attempt + 1));
+      continue;
+    }
+    const result = await response.json().catch(() => ({}));
+    if (response.status === 401 || (response.ok && result.authenticated === false)) { setProblem("expired"); return null; }
+    if (!response.ok || !result.authenticated || !result.linked || !result.profile?.id) {
+      // Temporary server trouble is not a sign-out: keep the token for the next try.
+      setProblem("offline");
+      if (attempt < 2) await pause(600 * (attempt + 1));
+      continue;
+    }
+    setProblem("");
+    let current = token;
+    if (result.refreshed_token && legacyToken() === token) {
+      // The server renewed the sign-in: keep it, and keep it across app restarts.
+      sessionStorage.removeItem("aclLegacyToken");
+      localStorage.setItem("aclLegacyToken", result.refreshed_token);
+      current = result.refreshed_token;
+    }
     const profile = result.profile;
-    return {access_token:token,token_type:"bearer",user:{
+    return {access_token:current,token_type:"bearer",user:{
       id:profile.id, role:profile.role, user_metadata:{full_name:profile.full_name, role:profile.role},
       app_metadata:{provider:"acl_legacy"}, email:profile.email || ""
     }};
-  } catch {
-    // A network outage or temporary API failure is not a logout.
-    // Keep the token for retry; server-side authorization remains mandatory.
-    return null;
   }
+  return null;
 }
 
 let cachedProfileId = "";
