@@ -6,6 +6,7 @@
 //                              Pages fall back to slow polling only if the socket drops.
 import { DurableObject } from "cloudflare:workers";
 import { SignJWT, jwtVerify } from "jose";
+import { gameGuest, gameAdmin } from "./live-game.js";
 
 const MODULE_RE = /^basic-special-[a-z0-9-]{20,80}$/;
 // Live channels: a special course, or a public live event ("event-<uuid>").
@@ -322,10 +323,19 @@ export class HallLive extends DurableObject {
       this.ctx.acceptWebSocket(server);
       const last = await this.ctx.storage.get("last");
       server.send(JSON.stringify(stamp(last || { kind: "state", poll: null })));
+      const game = await this.ctx.storage.get("game");
+      if (game) server.send(JSON.stringify({ kind: "game", game }));
       return new Response(null, { status: 101, webSocket: client });
     }
     if (request.method === "POST" && url.pathname === "/broadcast") {
       const message = await request.json();
+      if (message.kind === "game") {
+        // CardioCoin Challenge state: stored apart from the live question and sent at once.
+        if (message.game) await this.ctx.storage.put("game", message.game); else await this.ctx.storage.delete("game");
+        const text = JSON.stringify({ kind: "game", game: message.game ?? null });
+        for (const ws of this.ctx.getWebSockets()) { try { ws.send(text); } catch {} }
+        return new Response("ok");
+      }
       const state = { kind: "state", poll: message.poll ?? null };
       await this.ctx.storage.put("last", state);
       if (message.kind === "count") {
@@ -415,6 +425,8 @@ export async function handleEventPublic({ request, url, sql, env, origin, reply 
     if (request.method === "GET") return reply({ event: publicEvent(event), joined: false }, 200, origin);
     return reply({ error: "join_first", message: "Join the event with your name first." }, 401, origin);
   }
+  if ((request.method === "GET" && url.searchParams.get("game")) || String(body.action || "").startsWith("game_"))
+    return gameGuest({ sql, env, origin, reply, body, event, guest, method: request.method });
   if (request.method === "POST" && !["answer", "ticket"].includes(body.action)) return reply({ error: "unsupported_action" }, 400, origin);
   return livePollCore({ request, url, sql, env, origin, reply, body, moduleId: "event-" + event.id, admin: false, userId: guest.id,
     sessions: async () => eventSessions(), extra: { event: publicEvent(event), joined: true, name: guest.name } });
@@ -461,6 +473,8 @@ export async function handleEventAdmin({ request, url, sql, env, origin, reply, 
     await sql`UPDATE public.live_events SET title = ${title}, is_open = ${isOpen} WHERE id = ${event.id}`;
     return reply({ ok: true }, 200, origin);
   }
+  if ((request.method === "GET" && url.searchParams.get("game")) || String(body.action || "").startsWith("game_"))
+    return gameAdmin({ sql, env, origin, reply, body, event, method: request.method });
   const [{ guests }] = await sql`SELECT count(*)::int AS guests FROM public.live_event_guests WHERE event_id = ${event.id}`;
   return livePollCore({ request, url, sql, env, origin, reply, body, moduleId: "event-" + event.id, admin: true, userId: String(links[0].profile_id),
     sessions: async () => eventSessions(), extra: { event: publicEvent(event), guests } });

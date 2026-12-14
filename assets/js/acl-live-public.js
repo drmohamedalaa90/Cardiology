@@ -1,5 +1,6 @@
 // Public live event page: guests join with their name (no ACL account, no login page).
-import { startLive } from "./acl-live-core.js?v=20261215e";
+import { startLive } from "./acl-live-core.js?v=20261215g";
+import { createGameGuest } from "./acl-live-game.js?v=20261215g";
 
 const API = "https://acl-neon-api.drmohamedalaa90.workers.dev";
 const main = document.getElementById("lpMain");
@@ -85,14 +86,19 @@ async function start() {
   if (!state.joined) { showJoin(state.event); return; }
   eventInfo = state.event; myName = state.name;
   document.title = eventInfo.title + " · ACL Live";
-  main.innerHTML = `<div id="lpLive" class="lp-live"></div>`;
+  main.innerHTML = `<div id="lpGame" class="lp-live" hidden></div><div id="lpLive" class="lp-live"></div>`;
+  const game = createGameGuest({ api, host: document.getElementById("lpGame") });
   const host = document.getElementById("lpLive");
   host.addEventListener("click", (e) => {
     if (!e.target.closest("[data-leave]")) return;
     localStorage.removeItem(tokenKey());
     location.reload();
   });
-  await startLive({ api, key: "event-" + eventInfo.id, mode: "page", memberHost: host, waitingHtml, sessionWord: "LECTURE", mediaToken: async () => "" });
+  const live = await startLive({ api, key: "event-" + eventInfo.id, mode: "page", memberHost: host, waitingHtml, sessionWord: "LECTURE", mediaToken: async () => "",
+    onGame: (g) => game.onGame(g), memberOverride: () => game.memberOverride() });
+  game.attach({ render: () => live.render() });
+  // If the live connection drops, keep the game fresh by asking now and then.
+  setInterval(() => { if (document.visibilityState === "visible" && !live.isLive()) void game.refresh(); }, 6000);
 }
 
 async function boot() {

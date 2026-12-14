@@ -37,6 +37,7 @@ async function connect() {
       if (e.data === "pong") return;
       let m; try { m = JSON.parse(e.data); } catch { return; }
       if (m.kind === "state") void onLiveState(m.poll);
+      else if (m.kind === "game") cfg.onGame?.(m.game);
     };
     socket.onclose = () => {
       if (ws !== socket) return;
@@ -161,6 +162,8 @@ function renderMember() {
   const p = st.poll, page = cfg.mode === "page", box = page ? cfg.memberHost : $("hlpMember"), pill = $("hlpPill");
   if (page) {
     pill.hidden = true;
+    if (cfg.memberOverride?.()) { box.hidden = true; return; }
+    box.hidden = false;
     if (!p) { box.innerHTML = cfg.waitingHtml(); return; }
     st.memberOpen = true;
     if (!box.querySelector(".hlp-member-card")) box.innerHTML = '<section class="hlp-member-card is-page"></section>';
@@ -206,6 +209,10 @@ function renderConsole() {
   document.body.classList.toggle("hlp-lock", st.consoleOpen);
   if (!st.consoleOpen) return;
   box.classList.toggle("is-presenter", st.presenter);
+  // A plug-in (the CardioCoin Challenge) can take over both console panels.
+  const takeover = !!cfg.consoleOverride?.(st.presenter);
+  box.classList.toggle("is-game", takeover);
+  if (takeover) { $("hlpWinner")?.remove(); return; }
   const live = $("hlpLive");
   if (!p) {
     live.innerHTML = cfg.idleHtml ? cfg.idleHtml(st.presenter) : `<div class="hlp-empty"><span>🗳</span><strong>No question on screen</strong><p>Choose a prepared question or write a new one, then press <b>Send</b>. It appears on every member's screen at once.</p></div>`;
@@ -578,5 +585,5 @@ export async function startLive(config) {
   if (st.admin) { st.key = Array.isArray(r.key) ? r.key : []; cfg.mountAdminEntry?.(openConsole); }
   await onLiveState(r.poll, r.me);
   void connect();
-  return { openConsole, refresh, setTitle: (t) => { if ($("hlpConsoleTitle")) $("hlpConsoleTitle").textContent = t; }, render };
+  return { openConsole, refresh, isLive: () => wsOpen, isPresenter: () => st.presenter, setTitle: (t) => { if ($("hlpConsoleTitle")) $("hlpConsoleTitle").textContent = t; }, render };
 }

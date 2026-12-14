@@ -1,6 +1,7 @@
 // Admin page for public live events: create an event, share its link/QR, run its questions.
 import { supabaseClient } from "./supabase-client.js";
-import { startLive } from "./acl-live-core.js?v=20261215e";
+import { startLive } from "./acl-live-core.js?v=20261215g";
+import { createGameAdmin } from "./acl-live-game.js?v=20261215g";
 
 const API = "https://acl-neon-api.drmohamedalaa90.workers.dev";
 const PUBLIC_BASE = new URL("live.html", location.href).href.split("?")[0];
@@ -115,12 +116,17 @@ function joinHtml() {
 
 async function runEvent() {
   try {
+    const game = createGameAdmin({ api: eventApi, joinHtml: () => (eventInfo ? joinHtml().replace("lp-join-mini", "lp-join-mini cc-join") : "") });
     const live = await startLive({
       api: eventApi, key: "event-" + eventParam, sessionWord: "LECTURE", idleHtml, joinHtml,
+      onGame: (g) => game.onGame(g), consoleOverride: (presenter) => game.consoleOverride(presenter),
       mediaToken: async () => (await tokens())[0] || "",
       onConsoleClose: () => { location.href = "live-admin.html"; },
-      headerLinks: '<a class="hlp-head-link" href="live-admin.html">All events</a>'
+      headerLinks: '<a class="hlp-head-link" href="live-admin.html">All events</a><button type="button" id="ccToggle" class="hlp-head-link cc-toggle">🏆 CardioCoin</button>'
     });
+    game.attach({ render: () => { live.render(); document.getElementById("ccToggle")?.classList.toggle("on", game.isOn()); }, presenter: live.isPresenter });
+    document.getElementById("ccToggle")?.addEventListener("click", () => game.toggle());
+    document.getElementById("ccToggle")?.classList.toggle("on", game.isOn());
     live.setTitle("🗳 " + (eventInfo?.title || "Live event"));
     live.openConsole();
     // Keep the joined count fresh on the waiting screen.
