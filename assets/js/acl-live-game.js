@@ -3,8 +3,8 @@
 // and a star-rated question bank (questions 1-3 one star ... 13-15 five stars).
 // Admin: stage (projector), step-by-step controls and the question bank.
 // Guests: register, speed question, hot seat with helps, fan answers, friend answer.
-import { parsePastedQuestion } from "./acl-live-core.js?v=20261215n";
-import { askConfirm, askText } from "./acl-dialog.js?v=20261215n";
+import { parsePastedQuestion } from "./acl-live-core.js?v=20261215o";
+import { askConfirm, askText } from "./acl-dialog.js?v=20261215o";
 
 export const LADDER = [100, 200, 300, 500, 1000, 2000, 5000, 10000, 25000, 50000, 100000, 250000, 500000, 750000, 1000000];
 const CHECKPOINTS = [5, 10];
@@ -242,6 +242,28 @@ function safeHelpsHtml(g, { phone = false } = {}) {
     <p class="cc-safe-sub">${phone ? "Your" : name + ", your"} helps for the road ahead${left.length ? ` · ${left.length} left` : ""}</p>
     <ul class="cc-safe-list">${rows}</ul></div></div>`;
 }
+/* ---------- one screen, no scrolling ----------
+   Shrinks the content (CSS zoom) until it fits its box; it grows back when there is room again. Below `min`, the box scrolls. */
+export function fitInto(box, inner, { min = 0.5, space = null } = {}) {
+  if (!box || !inner || !box.isConnected) return;
+  const cs = getComputedStyle(box);
+  const avail = space ?? box.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom) - 2;
+  if (avail < 80) return;
+  let z = Number(inner.dataset.zoom || 1);
+  for (let i = 0; i < 4; i++) {
+    const h = inner.getBoundingClientRect().height;
+    if (!h) return;
+    const next = Math.max(min, Math.min(1, z * avail / h));
+    if (Math.abs(next - z) < 0.005) break;
+    z = Math.floor(next * 1000) / 1000;
+    inner.style.zoom = z === 1 ? "" : String(z);
+  }
+  // Margins and borders the measure above misses: if the box still scrolls, shrink by what is left.
+  const over = space === null ? box.scrollHeight - box.clientHeight : 0;
+  if (over > 1 && z > min) { z = Math.max(min, Math.floor(z * (1 - (over + 2) / box.scrollHeight) * 1000) / 1000); inner.style.zoom = String(z); }
+  inner.dataset.zoom = String(z);
+}
+
 /* ---------- cinematic moments (welcome, expert chat, friend call) ----------
    Screens redraw often (fan counts, clocks). Each moment remembers when it started, and its CSS delays include
    --t (minus the seconds already played), so a redraw continues the animation instead of starting it again. */
@@ -412,7 +434,7 @@ const pasteInfo = (parsed) => {
 
 /* ================= ADMIN ================= */
 export function createGameAdmin({ api, joinHtml }) {
-  const st = { on: localStorage.getItem("cc-mode") === "1", data: null, error: "", editing: null, addStars: 1, paste: "", timersOpen: false,
+  const st = { fit: () => {}, on: localStorage.getItem("cc-mode") === "1", data: null, error: "", editing: null, addStars: 1, paste: "", timersOpen: false,
     render: () => {}, presenter: () => false, prev: null, busy: false, auto: "", lastPoll: 0,
     remote: localStorage.getItem("cc-remote") === "1", expAns: null, friendAns: null, friendSure: 70, helpKey: "" };
   const S = () => st.data?.game || null; // { episode, game }
@@ -514,8 +536,7 @@ export function createGameAdmin({ api, joinHtml }) {
     const opts = (g.question?.options || []).map((o, i) => o === null ? "" : `<li class="${d.key === i ? "is-key" : ""} ${g.answer === i ? "is-locked" : ""}"><b>${L[i]}</b> ${esc(o)}${d.key === i ? " <em>✓ key</em>" : ""}</li>`).join("");
     const state = g.answer_state === "locked" ? `🔒 Locked: <b>${L[g.answer]}</b>` : g.answer_state === "correct" ? "✓ Correct" : g.answer_state === "wrong" ? "✗ Wrong" : `Open ${clockHtml(g.closes_at)}`;
     return `<div class="cc-remote">${top}<p>${who} · Question <b>${g.level || "–"}</b> for ${fmt(LADDER[(g.level || 1) - 1])} · ${state}</p>
-      ${g.question ? `<p class="cc-remote-q">${esc(g.question.text)}</p><ol class="cc-remote-opts">${opts}</ol>` : ""}${helpBox(g)}
-      ${g.fans ? `<p class="cc-note">👥 Fans answered: ${g.fans.answered} of ${g.fans.total}</p>` : ""}</div>`;
+      ${g.question ? `<p class="cc-remote-q">${esc(g.question.text)}</p><ol class="cc-remote-opts">${opts}</ol>` : ""}</div>`;
   }
 
   // Small faded buttons on the projector: the next step only, never the answer key.
@@ -531,8 +552,6 @@ export function createGameAdmin({ api, joinHtml }) {
     else if (g.answer_state === "open") {
       const h = g.help || {};
       if (h.type === "audience" && h.open) x += b("audienceclose", "📊 Show vote");
-      if (h.type === "expert" && !h.done) x += b("expertprompt", "🩺 Type the expert's reply");
-      if (h.type === "friend" && !h.done && h.on_stage) x += b("friendprompt", "🎤 Enter the friend's answer");
       if (h.type && h.done) x += b("helpclear", "Hide help box");
     } else if (g.answer_state === "locked") x = b("reveal", "🎬 Reveal");
     else if (g.answer_state === "correct" && g.level < 15) x = b("next", "▶ Question " + (g.level + 1));
@@ -598,7 +617,7 @@ export function createGameAdmin({ api, joinHtml }) {
       }
       step = timerLine + step;
     }
-    return `<div class="cc-ctl">${head}${err}<div class="cc-step">${step}</div>${bankHtml()}</div>`;
+    return `<div class="cc-ctl">${head}${st.remote ? remoteHtml() : ""}${err}<div class="cc-step">${step}</div>${bankHtml()}</div>`;
   }
 
   /* ----- episode planner: Episode N · Competitor 1, 2, 3 … with chosen questions ----- */
@@ -714,7 +733,6 @@ export function createGameAdmin({ api, joinHtml }) {
       if (h === "friend") { st.friendPick = true; st.render(); return; }
       if (!await askConfirm(`Use it for ${g?.contestant?.name || "the competitor"}? Each help works once.`, { title: HELP_NAMES[h], icon: "🛟", ok: "Use it" })) return;
       audio(); await call({ action: "game_help", type: h });
-      if (h === "expert" && !st.error && !st.remote) { const tip = ((await askText("Type the tip to show on the screen, or skip and type it later in the panel.", { title: "The expert's tip", icon: "🩺", placeholder: "e.g. Think about the ECG criteria…", cancel: "Later" })) || "").trim(); if (tip) await call({ action: "game_expert", tip }); }
       return;
     }
     if (t.dataset.ccFriend) { st.friendPick = false; audio(); await call({ action: "game_help", type: "friend", friend_id: t.dataset.ccFriend }); return; }
@@ -729,14 +747,6 @@ export function createGameAdmin({ api, joinHtml }) {
       if (st.friendAns === null) return;
       const sure = Number($("ccSure")?.value ?? st.friendSure);
       await call({ action: "game_friend_answer", selected: st.friendAns, sure }); return;
-    }
-    if (a === "friendprompt") {
-      // Presenter view on the laptop: letter then how sure, in two pop-ups.
-      const opts = (g?.question?.options || []).map((o, i) => (o === null ? null : L[i])).filter(Boolean);
-      const pick = ((await askText(`Type the letter the friend chose (${opts.join(", ")}).`, { title: "Friend's answer", icon: "🎤", ok: "Next", max: 1 })) || "").trim().toUpperCase();
-      if (!opts.includes(pick)) return;
-      const sure = Number(((await askText("How sure is the friend, from 0 to 100?", { title: "How sure?", icon: "🎤", value: "70", ok: "Show it", max: 3 })) || "").trim());
-      await call({ action: "game_friend_answer", selected: L.indexOf(pick), sure: Number.isFinite(sure) ? sure : null }); return;
     }
     if (a === "friendcancel") { st.friendPick = false; st.render(); return; }
     if (t.dataset.ccEdit) { const q = st.data.questions.find((x) => x.id === t.dataset.ccEdit); st.editing = { ...q, options: [...q.options] }; st.render(); return; }
@@ -806,7 +816,6 @@ export function createGameAdmin({ api, joinHtml }) {
     if (a === "screen-standings" || a === "screen-game") { await call({ action: "game_screen", screen: a.slice(7) }); return; }
     if (a === "contestant") { await call({ action: "game_contestant", guest_id: $("ccPlayer").value }); return; }
     if (a === "expert") { const tip = $("ccTip").value.trim(); if (!tip && st.expAns === null) return; await call({ action: "game_expert", tip, answer: st.expAns }); return; }
-    if (a === "expertprompt") { const tip = ((await askText("Type the tip to show on the screen.", { title: "The expert's tip", icon: "🩺", placeholder: "e.g. Think about the ECG criteria…" })) || "").trim(); if (tip) await call({ action: "game_expert", tip }); return; }
     const map = { speed: "game_speed_start", speedclose: "game_speed_close", next: "game_next", reveal: "game_reveal", audienceclose: "game_audience_close", helpclear: "game_help_clear" };
     if (map[a]) { audio(); await call({ action: map[a] }); }
   }
@@ -865,7 +874,15 @@ export function createGameAdmin({ api, joinHtml }) {
         box.addEventListener("submit", (e) => { if (st.on) void onSubmit(e); }, true);
         box.addEventListener("input", (e) => { if (st.on) onInput(e); }, true);
         box.addEventListener("toggle", (e) => { if (st.on) onToggle(e); }, true);
+        const refit = () => { if (st.on) requestAnimationFrame(() => st.fit()); };
+        addEventListener("resize", refit); document.addEventListener("fullscreenchange", refit);
       }
+      st.fit = () => {
+        fitInto(live, live.querySelector(":scope > .cc-fit"), { min: 0.45 });
+        const c = bank.querySelector(":scope > .cc-ctl");
+        if (remote) fitInto(bank, c, { min: 0.62 });
+        else if (c) { c.style.zoom = ""; c.dataset.zoom = "1"; }
+      };
       if (!st.data) { live.innerHTML = `<div class="cc-stage"><p class="cc-big">Loading the game…</p></div>`; st.lastStage = ""; bank.innerHTML = ""; void load(); return true; }
       // Redraw the stage only when it changed, so a click on a choice or help is never lost to a refresh.
       // (The clocks tick by themselves, so their current text is left out of the comparison.)
@@ -873,13 +890,13 @@ export function createGameAdmin({ api, joinHtml }) {
       if (hk !== st.helpKey) { st.helpKey = hk; st.expAns = null; st.friendAns = null; st.friendSure = 70; }
       const remote = st.remote && !presenter;
       $("hlpConsole")?.classList.toggle("cc-remote-on", remote);
-      const stage = remote ? remoteHtml() : stageHtml() + (presenter ? presenterControls() : "");
+      const stage = remote ? remoteHtml() : `<div class="cc-fit">${stageHtml()}${presenter ? presenterControls() : ""}</div>`;
       const sig = stripAnimT(stage).replace(/<span class="cc-clock[^"]*"( data-until="\d+")>[^<]*<\/span>/g, "<span$1></span>");
-      if (sig !== st.lastStage || !live.querySelector(remote ? ":scope > .cc-remote" : ":scope > .cc-stage")) { live.innerHTML = stage; st.lastStage = sig; }
+      if (sig !== st.lastStage || !live.querySelector(remote ? ":scope > .cc-remote" : ":scope > .cc-fit")) { live.innerHTML = stage; st.lastStage = sig; }
       // Keep what the host is typing (edit form, paste box, timers, expert tip) when live updates arrive.
       const ctl = controlsHtml();
       const ctlSig = ctl.replace(/<span class="cc-clock[^"]*"( data-until="\d+")>[^<]*<\/span>/g, "<span$1></span>");
-      if (ctlSig === st.lastCtl && bank.querySelector(":scope > .cc-ctl")) { musicFor(S()); return true; }
+      if (ctlSig === st.lastCtl && bank.querySelector(":scope > .cc-ctl")) { musicFor(S()); st.fit(); return true; }
       st.lastCtl = ctlSig;
       const saved = ["ccForm", "ccPaste", "ccTip", "ccSure", "ccSpeedS", "ccFanS", "ccVoteS", "ccPlanEp", "ccPlanSlot"].map((id) => $(id)).filter(Boolean);
       const focused = document.activeElement?.id;
@@ -889,6 +906,7 @@ export function createGameAdmin({ api, joinHtml }) {
       bank.scrollTop = scroll;
       if (focused) $(focused)?.focus({ preventScroll: true });
       musicFor(S());
+      st.fit();
       return true;
     }
   };
@@ -981,7 +999,16 @@ export function createGameGuest({ api, host }) {
     const note = document.getElementById("ccNote")?.value;
     host.innerHTML = `<section class="cc-phone">${body()}</section>`;
     if (note) { const n = document.getElementById("ccNote"); if (n) n.value = note; }
+    fitPhone();
   }
+  function fitPhone() {
+    const card = host.firstElementChild; if (!card) return;
+    // Room = screen height − what is above the card − the page's own space below it.
+    const top = card.getBoundingClientRect().top + scrollY;
+    const below = Math.max(0, document.documentElement.scrollHeight - (card.getBoundingClientRect().bottom + scrollY));
+    fitInto(host, card, { min: 0.72, space: innerHeight - top - below - 4 });
+  }
+  addEventListener("resize", () => requestAnimationFrame(fitPhone));
   host.addEventListener("input", (e) => {
     if (e.target.id !== "ccSureG") return;
     st.sure = Number(e.target.value);

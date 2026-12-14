@@ -492,3 +492,22 @@
   .cc-sure i{animation:none;width:var(--w)}
   .cc-ring,.cc-wave,.cc-accept svg,.cc-incoming .cc-av,.cc-wel-head .cc-coin{animation:none!important}
 }
+/* ===== One screen, no scrolling (the game scales its content to fit; see fitInto) ===== */
+.cc-fit{display:grid}
+.hlp-console.is-game.is-presenter .hlp-console-body{padding:6px}
+.hlp-console.is-game.is-presenter .hlp-live{padding:4px 8px;overflow:hidden}
+.hlp-console.is-game.is-presenter .cc-stage{padding:6px clamp(8px,1.2vw,18px)}
+/* Remote mode on the host's phone: only the live controls, with the projector summary on top */
+.hlp-console.cc-remote-on #hlpLive{display:none}
+.hlp-console.cc-remote-on .hlp-console-body{grid-template-columns:1fr;grid-template-rows:minmax(0,1fr);gap:0;padding:6px}
+.hlp-console.cc-remote-on #hlpBank{min-height:0;overflow:auto}
+.hlp-console.cc-remote-on .cc-ctl{gap:8px}
+.hlp-console.cc-remote-on .cc-ctl > .cc-editor{display:none}
+.hlp-console.cc-remote-on .cc-ctl-head{gap:4px}
+.hlp-console.cc-remote-on .cc-ctl-head strong{display:none}
+.hlp-console.cc-remote-on .cc-ctl-head button{min-height:32px;padding:4px 9px;font-size:.8rem}
+.cc-ctl .cc-remote{gap:5px;padding:10px 12px;border-radius:14px}
+.cc-ctl .cc-remote p{font-size:.88rem}
+.cc-ctl .cc-remote-q{font-size:.95rem!important}
+.cc-ctl .cc-remote-opts{grid-template-columns:1fr 1fr;gap:4px;font-size:.82rem}
+.cc-ctl .cc-remote-opts li{padding:4px 8px}

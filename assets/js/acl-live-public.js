@@ -1,6 +1,6 @@
 // Public live event page: guests join with their name (no ACL account, no login page).
-import { startLive } from "./acl-live-core.js?v=20261215n";
-import { createGameGuest } from "./acl-live-game.js?v=20261215n";
+import { startLive } from "./acl-live-core.js?v=20261215o";
+import { createGameGuest } from "./acl-live-game.js?v=20261215o";
 
 const API = "https://acl-neon-api.drmohamedalaa90.workers.dev";
 const main = document.getElementById("lpMain");
