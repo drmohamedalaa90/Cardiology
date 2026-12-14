@@ -1,0 +1,47 @@
+/* Compact Basic Edition header: grouped admin shortcuts, short labels, one tool cluster. */
+.basic-topbar{min-height:64px;padding-top:9px;padding-bottom:9px}
+.basic-account-actions{gap:8px}
+
+/* Admin shortcuts (only when the admin "Members" link is shown) */
+.acl-hdr-admin{display:inline-flex;align-items:center;gap:2px;padding:3px;border:1px solid rgba(255,196,70,.35);border-radius:12px;background:rgba(255,196,70,.08)}
+.acl-hdr-admin:has(#basicAdminMembers[hidden]){display:none}
+#basicAdminMembers[hidden]+#basicLiveLink{display:none!important}
+.acl-hdr-admin .basic-admin-members-link{gap:6px;min-height:32px;padding:0 10px;border:0;border-radius:9px;background:transparent;font-size:.74rem;font-weight:800}
+.acl-hdr-admin .basic-admin-members-link:hover{background:rgba(255,255,255,.12)}
+.acl-hdr-live{color:#ffd57a!important}
+
+/* Expert Edition: short label + lock */
+.basic-expert-lock-home{min-height:38px!important;gap:6px!important;padding:0 10px!important;font-size:.74rem!important}
+.basic-expert-lock-home .basic-lock-mark{width:20px;height:20px;border-radius:6px}
+.basic-expert-lock-home small{padding:0!important;background:none!important;font-size:.72rem!important;opacity:.85}
+
+/* Profile chip */
+.basic-user-chip{padding:3px 8px 3px 3px;border-radius:12px}
+.basic-user-chip:hover{background:rgba(255,255,255,.07)}
+.basic-avatar{width:34px;height:34px}
+
+/* Refresh · email · log out as one cluster */
+.acl-hdr-tools{display:inline-flex;align-items:center;gap:2px;padding:3px;border:1px solid rgba(255,255,255,.16);border-radius:12px;background:rgba(255,255,255,.05)}
+.acl-hdr-tools .basic-refresh-link,.acl-hdr-tools .basic-contact-link,.acl-hdr-tools .basic-logout{display:inline-flex;align-items:center;justify-content:center;gap:6px;width:auto;min-width:32px;height:32px;min-height:32px;padding:0 8px;border:0;border-radius:9px;background:transparent;font-size:.95rem}
+.acl-hdr-tools .basic-logout{font-size:.74rem;font-weight:800}
+.acl-hdr-tools .basic-logout>span[aria-hidden]{font-size:.9rem}
+.acl-hdr-tools .basic-logout:hover{background:rgba(217,47,59,.22)}
+.acl-hdr-tools .basic-refresh-link:hover,.acl-hdr-tools .basic-contact-link:hover{background:rgba(255,255,255,.12)}
+
+@media(max-width:900px){.acl-hdr-tools .basic-logout .acl-hdr-label{display:none}}
+@media(max-width:760px){
+  .basic-admin-members-link{order:0;width:auto}
+  .acl-hdr-admin .acl-hdr-label{display:none}
+  .acl-hdr-admin .basic-admin-members-link{padding:0 8px;font-size:.95rem}
+}
+@media(max-width:680px){
+  .basic-topbar{gap:8px;min-height:58px;padding:8px 10px}
+  .basic-brand small{display:none}
+  .basic-account-actions{gap:5px}
+  .basic-expert-lock-home{min-height:34px!important;padding:0 7px!important}
+  .acl-hdr-tools .basic-refresh-link,.acl-hdr-tools .basic-contact-link,.acl-hdr-tools .basic-logout{min-width:30px;height:30px;min-height:30px;padding:0 6px}
+  .acl-hdr-tools .basic-contact-link{display:none}
+}
+@media(max-width:400px){.basic-brand strong{font-size:.8rem}.basic-brand-mark{width:32px;height:32px}.acl-hdr-tools .basic-refresh-link{display:none}}
+.acl-hdr-admin .basic-admin-members-link>span[aria-hidden]{display:grid;place-items:center;width:22px;height:22px;border-radius:50%;background:#eaf6fb;font-size:.8rem;line-height:1}
+.acl-hdr-live>span[aria-hidden]{background:#fff3cf!important}

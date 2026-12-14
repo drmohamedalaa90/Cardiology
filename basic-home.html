@@ -20,6 +20,7 @@
   <script>try{sessionStorage.setItem("aclEditionEntryGranted","basic")}catch{}</script>
   <link rel="stylesheet" href="assets/css/basic-home.css?v=22">
   <link rel="stylesheet" href="assets/css/basic-special-courses.css?v=2">
+  <link rel="stylesheet" href="assets/css/basic-header-compact.css?v=1">
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <style>
 .basic-launch-countdown{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:26px;margin:0 0 24px;padding:28px 30px;border:1px solid #942c3d;border-radius:22px;background:linear-gradient(110deg,#650f22,#971e32);color:#fff;box-shadow:0 10px 30px #650f2224}
@@ -70,8 +71,9 @@
       </span>
     </a>
 
-    <div class="basic-account-actions"><a id="basicAdminMembers" class="basic-admin-members-link" href="basic-admin-members.html?edition=basic" hidden>Admin · Members</a>
-      <button class="basic-edition-switch basic-expert-lock-home" id="basicExpertLockedHome" type="button"><span class="basic-lock-mark">◆</span><span>Expert Edition</span><small>Locked</small></button>
+    <div class="basic-account-actions">
+      <span class="acl-hdr-admin"><a id="basicAdminMembers" class="basic-admin-members-link" href="basic-admin-members.html?edition=basic" title="Admin: manage members" hidden><span aria-hidden="true">👥</span><span class="acl-hdr-label">Members</span></a><a id="basicLiveLink" class="basic-admin-members-link acl-hdr-live" href="live-admin.html" title="Live voting &amp; quizzes: public link, no login"><span aria-hidden="true">🗳</span><span class="acl-hdr-label">Live</span></a></span>
+      <button class="basic-edition-switch basic-expert-lock-home" id="basicExpertLockedHome" type="button" title="Expert Edition (locked)" aria-label="Expert Edition, locked"><span class="basic-lock-mark">◆</span><span>Expert</span><small aria-hidden="true">🔒</small></button>
       <a class="basic-user-chip" href="basic-profile.html?edition=basic" aria-label="Open your profile" title="Open your profile" style="color:inherit;text-decoration:none">
         <span id="basicAvatar" class="basic-avatar">ACL</span>
         <span class="basic-user-copy">
@@ -79,9 +81,9 @@
           <small id="basicAccountRole">Basic learner</small>
         </span>
       </a>
-      <button class="basic-refresh-link" id="basicRefreshPage" type="button" aria-label="Refresh page" title="Refresh page"><span aria-hidden="true">↻</span></button>
+      <span class="acl-hdr-tools"><button class="basic-refresh-link" id="basicRefreshPage" type="button" aria-label="Refresh page" title="Refresh page"><span aria-hidden="true">↻</span></button>
       <a class="basic-contact-link" href="mailto:drmohamedalaa90@gmail.com" aria-label="Email ACL" title="Email ACL"><span aria-hidden="true">✉</span></a>
-      <button id="basicLogout" class="basic-logout" type="button">Log out</button>
+      <button id="basicLogout" class="basic-logout" type="button" title="Log out" aria-label="Log out"><span aria-hidden="true">⏻</span><span class="acl-hdr-label">Log out</span></button></span>
     </div>
   </header>
 
