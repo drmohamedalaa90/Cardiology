@@ -4,7 +4,7 @@
 // count, then reveal results, the correct answer and the responder lists.
 // Participants: the question appears on their screen; they answer once.
 // Updates arrive over one WebSocket per page; if it drops, the page polls slowly until it reconnects.
-import { askConfirm } from "./acl-dialog.js?v=20261215k";
+import { askConfirm } from "./acl-dialog.js?v=20261215l";
 const LETTERS = "ABCDEF";
 const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);

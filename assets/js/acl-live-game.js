@@ -3,8 +3,8 @@
 // and a star-rated question bank (questions 1-3 one star ... 13-15 five stars).
 // Admin: stage (projector), step-by-step controls and the question bank.
 // Guests: register, speed question, hot seat with helps, fan answers, friend answer.
-import { parsePastedQuestion } from "./acl-live-core.js?v=20261215k";
-import { askConfirm, askText } from "./acl-dialog.js?v=20261215k";
+import { parsePastedQuestion } from "./acl-live-core.js?v=20261215l";
+import { askConfirm, askText } from "./acl-dialog.js?v=20261215l";
 
 export const LADDER = [100, 200, 300, 500, 1000, 2000, 5000, 10000, 25000, 50000, 100000, 250000, 500000, 750000, 1000000];
 const CHECKPOINTS = [5, 10];
@@ -191,6 +191,27 @@ function ladderHtml(g) {
     return `<li class="${lv === cur ? "is-current" : ""} ${CHECKPOINTS.includes(lv) || lv === 15 ? "is-safe" : ""} ${passed ? "is-passed" : ""}"><b>${lv}</b><span>${fmt(LADDER[lv - 1])}</span></li>`;
   }).join("")}</ol>`;
 }
+// After a safe point (questions 5 and 10): the competitor's remaining helps, one by one with a moving icon.
+const HELP_LINES = {
+  fifty: "Two wrong answers disappear.",
+  audience: "The attendees vote on their phones.",
+  friend: "Call a friend in the hall for their answer.",
+  expert: "The expert gives you a tip.",
+  switch: "Swap the question for a new one of the same level."
+};
+function safeHelpsHtml(g, { phone = false } = {}) {
+  if (!(g?.status === "playing" && g.answer_state === "correct" && CHECKPOINTS.includes(g.level))) return "";
+  const used = g.lifelines || {}, left = HELPS.filter((h) => !used[h]);
+  const name = esc(g.contestant?.name || "");
+  const rows = left.length
+    ? left.map((h, i) => `<li style="--i:${i}"><span class="cc-safe-icon cc-anim-${h}">${ICONS[h]}</span><span class="cc-safe-text"><b>${HELP_NAMES[h]}</b><small>${HELP_LINES[h]}</small></span></li>`).join("")
+    : `<li style="--i:0" class="is-none"><span class="cc-safe-text"><b>No helps left</b><small>From here on it is all ${phone ? "you" : name}. Trust your knowledge!</small></span></li>`;
+  return `<div class="cc-safe ${phone ? "is-phone" : ""}" role="status"><div class="cc-safe-card">
+    <p class="cc-safe-kick">🛡 SAFE POINT REACHED</p>
+    <h3>${fmt(LADDER[g.level - 1])} CardioCoins are safe!</h3>
+    <p class="cc-safe-sub">${phone ? "Your" : name + ", your"} helps for the road ahead${left.length ? ` · ${left.length} left` : ""}</p>
+    <ul class="cc-safe-list">${rows}</ul></div></div>`;
+}
 function helpsHtml(g, { clickable = false } = {}) {
   const used = g?.lifelines || {};
   return `<div class="cc-helps">${HELPS.map((h) => `<button type="button" class="cc-help ${used[h] ? "is-used" : ""}" ${clickable ? `data-help="${h}"` : "tabindex=\"-1\""} ${used[h] || !clickable ? "disabled" : ""} title="${HELP_NAMES[h]}" aria-label="${HELP_NAMES[h]}${used[h] ? " (used)" : ""}">${ICONS[h]}</button>`).join("")}</div>`;
@@ -365,7 +386,7 @@ export function createGameAdmin({ api, joinHtml }) {
     return `<div class="cc-stage cc-play">${g.status === "won" || g.status === "walked" ? confettiHtml() : ""}<div class="cc-main">
         <div class="cc-top">${helpsHtml(g, { clickable: canAct && !helpRunning })}<div class="cc-player"><span>Episode ${ep.number} · in the hot seat</span><strong>${esc(g.contestant?.name || "")}</strong></div></div>
         ${ended ? `<div class="cc-final">${COIN}<span>${resultTitle(g)}</span><strong>${fmt(g.prize)}</strong><em>CardioCoins</em></div>` : ""}
-        ${friendBox || helpBox(g)}
+        ${friendBox || helpBox(g)}${safeHelpsHtml(g)}
         ${g.question ? `<p class="cc-kick">QUESTION ${g.level} FOR ${fmt(LADDER[g.level - 1])} CARDIOCOINS</p><h2 class="hlp-question">${esc(g.question.text)}</h2>${answersHtml(g, { clickable: canAct ? "data-cc-lock" : "" })}${fansLine(g)}` : ""}
         ${ended && ep.standings?.length ? standingsHtml(ep, { compact: true }) : ""}
       </div><aside class="cc-side">${COIN}${ladderHtml(g)}</aside></div>`;
@@ -759,7 +780,7 @@ export function createGameGuest({ api, host }) {
           `<button type="button" class="cc-cta" data-g="lock" ${st.pick === null || st.busy ? "disabled" : ""}>Final answer${st.pick !== null ? ": " + L[st.pick] : ""}</button>
            <button type="button" class="cc-walk" data-g="walk">Stop and keep ${fmt(g.banked)} CardioCoins</button>${msg}`;
       }
-      return head + helpBox(g) + q + answersHtml(g) + `<p class="cc-sub">${g.answer_state === "locked" ? "🔒 Locked. Watch the screen…" : g.answer_state === "correct" ? `✓ Correct! You have ${fmt(LADDER[g.level - 1])} CardioCoins.` : ""}</p>`;
+      return head + safeHelpsHtml(g, { phone: true }) + helpBox(g) + q + answersHtml(g) + `<p class="cc-sub">${g.answer_state === "locked" ? "🔒 Locked. Watch the screen…" : g.answer_state === "correct" ? `✓ Correct! You have ${fmt(LADDER[g.level - 1])} CardioCoins.` : ""}</p>`;
     }
     if (h.type === "friend" && h.friend_id === me.id && !h.done && !st.friendSent[g.question?.id]) {
       return head + `<p class="cc-hot">📞 ${esc(g.contestant?.name || "")} is asking you!</p>${q}${answersHtml(g, { clickable: "data-friendans", pick: st.pick })}

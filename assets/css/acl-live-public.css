@@ -138,7 +138,7 @@
 /* playing layout: main area + prize ladder */
 .cc-play{display:grid;grid-template-columns:minmax(0,1fr) clamp(190px,20vw,270px);gap:clamp(12px,2vw,26px);align-items:start}
 @media(max-width:900px){.cc-play{grid-template-columns:1fr}.cc-side{order:-1}.cc-ladder{display:none!important}}
-.cc-main{min-width:0}
+.cc-main{min-width:0;position:relative}
 .cc-top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px}
 .cc-player{display:grid;justify-items:end;text-align:right}
 .cc-player span{color:#b9c4ea;font-size:.7rem;font-weight:900;letter-spacing:.12em;text-transform:uppercase}
@@ -313,3 +313,45 @@
 .cc-plan-n em{font-style:normal;font-size:.68rem;font-weight:800;color:#8a5d08}
 .cc-plan-row select{font-size:.85rem}
 .cc-plan-row small{display:block;margin-top:2px;color:#1f7a44;font-size:.75rem}
+/* CardioCoin: remaining helps after a safe point (the correct answer shows first, then the card glides in) */
+.cc-safe{--d:2.4s;position:absolute;inset:0;z-index:5;display:grid;place-items:center;padding:12px;border-radius:18px;background:rgba(4,8,40,.55);backdrop-filter:blur(2px);opacity:0;animation:cc-safe-fade .5s var(--d) forwards}
+.cc-safe-card{width:min(640px,100%);padding:22px 24px 18px;border-radius:22px;border:2px solid #e8c25a;text-align:center;color:#fff;
+  background:radial-gradient(120% 90% at 50% 0%,#2a3fb8 0%,#14207a 55%,#0b1250 100%);box-shadow:0 0 0 5px rgba(232,194,90,.2),0 0 60px rgba(245,197,66,.35),0 24px 60px rgba(0,0,0,.5);
+  transform:translateY(24px) scale(.94);animation:cc-safe-rise .6s calc(var(--d) + .1s) cubic-bezier(.2,1.4,.4,1) forwards}
+.cc-safe-kick{margin:0;font-size:.85rem;font-weight:900;letter-spacing:.18em;color:#9fe3b4}
+.cc-safe-card h3{margin:4px 0 2px;font-size:clamp(1.4rem,2.6vw,2.1rem);font-weight:900;color:#f5c542;text-shadow:0 0 18px rgba(245,197,66,.55)}
+.cc-safe-sub{margin:0 0 12px;color:#d9e0ff;font-weight:700}
+.cc-safe-list{list-style:none;margin:0;padding:0;display:grid;gap:9px;text-align:left}
+.cc-safe-list li{display:flex;align-items:center;gap:14px;padding:8px 14px 8px 8px;border-radius:999px;border:1.5px solid rgba(232,194,90,.55);background:linear-gradient(90deg,rgba(43,69,201,.9),rgba(11,20,96,.9));
+  opacity:0;transform:translateX(-40px);animation:cc-safe-row .55s calc(var(--d) + .6s + var(--i) * .38s) cubic-bezier(.2,1.2,.4,1) forwards}
+.cc-safe-list li.is-none{justify-content:center;text-align:center;border-radius:16px}
+.cc-safe-icon{flex:none;display:grid;place-items:center;width:62px;height:46px;padding:5px;border:2px solid #e8c25a;border-radius:50%;color:#fff;background:radial-gradient(circle at 50% 35%,#3d5be0,#0b1460);box-shadow:0 0 14px rgba(245,197,66,.45)}
+.cc-safe-icon svg{width:100%;height:100%;overflow:visible}
+.cc-safe-text{display:grid;gap:1px}
+.cc-safe-text b{font-size:1.08rem;color:#ffe08a}
+.cc-safe-text small{font-size:.92rem;color:#e9edff}
+/* each help moves in its own way, starting once its row has arrived */
+.cc-anim-fifty svg{animation:cc-pulse 1.4s ease-in-out infinite}
+.cc-anim-audience svg rect:not(:last-child){transform-box:fill-box;transform-origin:bottom;animation:cc-bars 1.1s ease-in-out var(--bd,0s) infinite}
+.cc-anim-audience svg rect:nth-child(2){--bd:.15s}.cc-anim-audience svg rect:nth-child(3){--bd:.3s}.cc-anim-audience svg rect:nth-child(4){--bd:.45s}
+.cc-anim-friend svg{animation:cc-ring 1.6s ease-in-out infinite;transform-origin:50% 60%}
+.cc-anim-expert svg{animation:cc-swing 1.8s ease-in-out infinite;transform-origin:30% 10%}
+.cc-anim-switch svg{animation:cc-spin 2.2s linear infinite}
+@keyframes cc-safe-fade{to{opacity:1}}
+@keyframes cc-safe-rise{to{transform:none}}
+@keyframes cc-safe-row{to{opacity:1;transform:none}}
+@keyframes cc-pulse{0%,100%{transform:scale(1)}50%{transform:scale(1.18)}}
+@keyframes cc-bars{0%,100%{transform:scaleY(1)}50%{transform:scaleY(.45)}}
+@keyframes cc-ring{0%,55%,100%{transform:rotate(0)}5%,15%,25%,35%,45%{transform:rotate(-14deg)}10%,20%,30%,40%,50%{transform:rotate(14deg)}}
+@keyframes cc-swing{0%,100%{transform:rotate(-10deg)}50%{transform:rotate(10deg)}}
+@keyframes cc-spin{to{transform:rotate(360deg)}}
+/* the competitor's phone: a card in the page, shown at once */
+.cc-safe.is-phone{--d:.2s;position:static;padding:0;margin:8px 0 12px;background:none;backdrop-filter:none}
+.cc-safe.is-phone .cc-safe-card{padding:16px 12px 12px}
+.cc-safe.is-phone .cc-safe-icon{width:50px;height:38px}
+.cc-safe.is-phone .cc-safe-list li{gap:10px;padding:6px 12px 6px 6px}
+.cc-safe.is-phone .cc-safe-text b{font-size:.98rem}.cc-safe.is-phone .cc-safe-text small{font-size:.82rem}
+@media (prefers-reduced-motion:reduce){
+  .cc-safe,.cc-safe-card,.cc-safe-list li{animation:none;opacity:1;transform:none}
+  .cc-safe-icon svg,.cc-safe-icon svg rect{animation:none!important}
+}
