@@ -3,7 +3,7 @@
 // and a star-rated question bank (questions 1-3 one star ... 13-15 five stars).
 // Admin: stage (projector), step-by-step controls and the question bank.
 // Guests: register, speed question, hot seat with helps, fan answers, friend answer.
-import { parsePastedQuestion } from "./acl-live-core.js?v=20261215h";
+import { parsePastedQuestion } from "./acl-live-core.js?v=20261215i";
 
 export const LADDER = [100, 200, 300, 500, 1000, 2000, 5000, 10000, 25000, 50000, 100000, 250000, 500000, 750000, 1000000];
 const CHECKPOINTS = [5, 10];
@@ -73,11 +73,13 @@ function helpsHtml(g, { clickable = false } = {}) {
 }
 function answersHtml(g, { pick = null, clickable = "", mine = null } = {}) {
   const q = g.question;
+  const split = g.fans?.split, splitTotal = split ? split.reduce((a, b) => a + b, 0) : 0;
   return `<ol class="hlp-choices cc-answers">${q.options.map((o, i) => {
     const removed = o === null;
     const cls = [removed ? "is-removed" : "", g.answer === i && g.answer_state === "locked" ? "is-locked" : "", g.correct === i ? "is-correct" : "",
       g.correct !== null && g.answer === i && g.correct !== i ? "is-wrongpick" : "", pick === i ? "is-picked" : "", mine === i ? "is-mine" : ""].join(" ");
-    const inner = `<b class="hlp-letter">${L[i]}</b><span class="hlp-label">${removed ? "" : esc(o)}</span>`;
+    const pct = split && splitTotal && !removed ? `<em class="cc-pct" title="Fans who chose ${L[i]}">${Math.round((split[i] * 100) / splitTotal)}%</em>` : "";
+    const inner = `<b class="hlp-letter">${L[i]}</b><span class="hlp-label">${removed ? "" : esc(o)}</span>${pct}`;
     return clickable && !removed ? `<li class="hlp-choice ${cls}"><button type="button" class="cc-pick" ${clickable}="${i}">${inner}</button></li>` : `<li class="hlp-choice ${cls}">${inner}</li>`;
   }).join("")}</ol>`;
 }
@@ -134,12 +136,17 @@ function standingsHtml(ep, { title = true, compact = false } = {}) {
   return (title ? `<div class="cc-title">${COIN}<div><strong>Episode ${ep.number} · Results</strong><span>CardioCoin Challenge</span></div></div>` : "") +
     `<div class="cc-results"><section><h3>🏆 Competitors</h3>${list}</section><section><h3>👥 Top fans</h3>${podium}</section></div>`;
 }
+// The fans' meter under the answers: how many answered while the question is open, how many got it right after the reveal.
 function fansLine(g) {
   const f = g.fans;
   if (!f) return "";
-  if (f.correct !== null && f.correct !== undefined) return `<p class="cc-fans">👥 ${f.correct} of ${f.answered} fans got it right</p>`;
+  const meter = (n, of, cls) => `<span class="cc-meter ${cls}" aria-hidden="true"><i style="width:${of ? Math.round((n * 100) / of) : 0}%"></i></span>`;
+  const pc = (n, of) => (of ? Math.round((n * 100) / of) : 0) + "%";
+  if (f.correct !== null && f.correct !== undefined) {
+    return `<div class="cc-fans is-result"><p><b>${pc(f.correct, f.answered)}</b> of the fans got it right <small>${f.correct} of ${f.answered}</small></p>${meter(f.correct, f.answered, "is-right")}</div>`;
+  }
   const open = g.answer_state === "open" && left(g.closes_at) > 0;
-  return `<p class="cc-fans">👥 ${f.answered} of ${f.total} fans answered ${open ? clockHtml(g.closes_at) : "· answers closed"}</p>`;
+  return `<div class="cc-fans"><p>👥 <b>${pc(f.answered, f.total)}</b> of the fans answered <small>${f.answered} of ${f.total}</small> ${open ? clockHtml(g.closes_at) : "<small>· answers closed</small>"}</p>${meter(f.answered, f.total, "")}</div>`;
 }
 const confettiHtml = () => `<div class="hlp-confetti" aria-hidden="true">${Array.from({ length: 50 }, (_, i) => `<i style="--x:${(i * 37) % 100}%;--d:${(2.6 + ((i * 13) % 20) / 10).toFixed(1)}s;--w:${((i * 7) % 16) / 10}s;--c:${["#ffcf5a", "#fff", "#c62f3a", "#5b8def"][i % 4]};--r:${(i * 47) % 360}deg"></i>`).join("")}</div>`;
 
@@ -216,11 +223,18 @@ export function createGameAdmin({ api, joinHtml }) {
       ${g.ranking?.length ? `<ol class="cc-rank">${g.ranking.map((r, i) => `<li class="${i === 0 ? "is-first" : ""}"><b>${i + 1}</b><span>${esc(r.name)}</span><time>${secs(r.ms)}</time></li>`).join("")}</ol>` : ""}
       ${g.contestant ? `<p class="cc-big cc-hot">🔥 <b>${esc(g.contestant.name)}</b> takes the hot seat!</p>` : `<p class="cc-big">Nobody answered correctly. Run the speed question again or choose a player.</p>`}</div>`;
     const ended = ["won", "lost", "walked", "ended"].includes(g.status);
+    // The host answers for the competitor on the stage: tap a choice to lock it, tap a help to use it.
+    const canAct = g.status === "playing" && g.answer_state === "open";
+    const helpRunning = !!(g.help?.type && !g.help.done);
+    if (!canAct) st.friendPick = false;
+    const friends = players.filter((p) => p.id !== g.contestant?.id);
+    const friendBox = st.friendPick && canAct ? `<div class="cc-box cc-friendpick">${ICONS.friend}<div><p><b>Ask a friend:</b> who does ${esc(g.contestant?.name || "the competitor")} call?</p>
+        <div class="cc-friendlist">${friends.length ? friends.map((p) => `<button type="button" data-cc-friend="${p.id}">${esc(p.name)}</button>`).join("") : "<span>No other registered players.</span>"}<button type="button" class="ghost" data-cc="friendcancel">Cancel</button></div></div></div>` : "";
     return `<div class="cc-stage cc-play">${g.status === "won" || g.status === "walked" ? confettiHtml() : ""}<div class="cc-main">
-        <div class="cc-top">${helpsHtml(g)}<div class="cc-player"><span>Episode ${ep.number} · in the hot seat</span><strong>${esc(g.contestant?.name || "")}</strong></div></div>
+        <div class="cc-top">${helpsHtml(g, { clickable: canAct && !helpRunning })}<div class="cc-player"><span>Episode ${ep.number} · in the hot seat</span><strong>${esc(g.contestant?.name || "")}</strong></div></div>
         ${ended ? `<div class="cc-final">${COIN}<span>${resultTitle(g)}</span><strong>${fmt(g.prize)}</strong><em>CardioCoins</em></div>` : ""}
-        ${helpBox(g)}
-        ${g.question ? `<p class="cc-kick">QUESTION ${g.level} ${starsHtml(g.question.stars || starsFor(g.level))} FOR ${fmt(LADDER[g.level - 1])} CARDIOCOINS</p><h2 class="hlp-question">${esc(g.question.text)}</h2>${answersHtml(g)}${fansLine(g)}` : ""}
+        ${friendBox || helpBox(g)}
+        ${g.question ? `<p class="cc-kick">QUESTION ${g.level} ${starsHtml(g.question.stars || starsFor(g.level))} FOR ${fmt(LADDER[g.level - 1])} CARDIOCOINS</p><h2 class="hlp-question">${esc(g.question.text)}</h2>${answersHtml(g, { clickable: canAct ? "data-cc-lock" : "" })}${fansLine(g)}` : ""}
         ${ended && ep.standings?.length ? standingsHtml(ep, { compact: true }) : ""}
       </div><aside class="cc-side">${COIN}${ladderHtml(g)}</aside></div>`;
   }
@@ -333,8 +347,18 @@ export function createGameAdmin({ api, joinHtml }) {
     const g = S()?.game;
     const a = t.dataset.cc;
     if (t.dataset.ccStars !== undefined) { st.addStars = Number(t.dataset.ccStars); st.render(); return; }
-    if (st.busy && !["cancel", "sound", "timersopen"].includes(a)) return;
-    if (t.dataset.ccLock !== undefined) { if (confirm(`Lock answer ${L[t.dataset.ccLock]} for the competitor?`)) await call({ action: "game_lock", selected: Number(t.dataset.ccLock) }); return; }
+    if (st.busy && !["cancel", "sound", "timersopen", "friendcancel"].includes(a)) return;
+    if (t.dataset.ccLock !== undefined) { if (confirm(`Final answer ${L[t.dataset.ccLock]}? Lock it for ${g?.contestant?.name || "the competitor"}.`)) await call({ action: "game_lock", selected: Number(t.dataset.ccLock) }); return; }
+    if (t.dataset.help) {
+      const h = t.dataset.help;
+      if (h === "friend") { st.friendPick = true; st.render(); return; }
+      if (!confirm(`Use “${HELP_NAMES[h]}” for ${g?.contestant?.name || "the competitor"}?`)) return;
+      audio(); await call({ action: "game_help", type: h });
+      if (h === "expert" && !st.error) { const tip = (prompt("The expert's tip (or leave empty and type it later):") || "").trim(); if (tip) await call({ action: "game_expert", tip }); }
+      return;
+    }
+    if (t.dataset.ccFriend) { st.friendPick = false; audio(); await call({ action: "game_help", type: "friend", friend_id: t.dataset.ccFriend }); return; }
+    if (a === "friendcancel") { st.friendPick = false; st.render(); return; }
     if (t.dataset.ccEdit) { const q = st.data.questions.find((x) => x.id === t.dataset.ccEdit); st.editing = { ...q, options: [...q.options] }; st.render(); return; }
     if (t.dataset.ccDel) { if (confirm("Delete this question from the bank?")) await call({ action: "game_q_delete", id: t.dataset.ccDel }); return; }
     if (t.dataset.ccResume) { await call({ action: "game_episode_resume", id: t.dataset.ccResume }); return; }
@@ -414,13 +438,21 @@ export function createGameAdmin({ api, joinHtml }) {
         box.addEventListener("input", (e) => { if (st.on) onInput(e); }, true);
         box.addEventListener("toggle", (e) => { if (st.on) onToggle(e); }, true);
       }
-      if (!st.data) { live.innerHTML = `<div class="cc-stage"><p class="cc-big">Loading the game…</p></div>`; bank.innerHTML = ""; void load(); return true; }
-      live.innerHTML = stageHtml() + (presenter ? presenterControls() : "");
+      if (!st.data) { live.innerHTML = `<div class="cc-stage"><p class="cc-big">Loading the game…</p></div>`; st.lastStage = ""; bank.innerHTML = ""; void load(); return true; }
+      // Redraw the stage only when it changed, so a click on a choice or help is never lost to a refresh.
+      // (The clocks tick by themselves, so their current text is left out of the comparison.)
+      const stage = stageHtml() + (presenter ? presenterControls() : "");
+      const sig = stage.replace(/<span class="cc-clock[^"]*"( data-until="\d+")>[^<]*<\/span>/g, "<span$1></span>");
+      if (sig !== st.lastStage || !live.querySelector(":scope > .cc-stage")) { live.innerHTML = stage; st.lastStage = sig; }
       // Keep what the host is typing (edit form, paste box, timers, expert tip) when live updates arrive.
+      const ctl = controlsHtml();
+      const ctlSig = ctl.replace(/<span class="cc-clock[^"]*"( data-until="\d+")>[^<]*<\/span>/g, "<span$1></span>");
+      if (ctlSig === st.lastCtl && bank.querySelector(":scope > .cc-ctl")) { if (!presenter) SOUND.heartbeat(false); return true; }
+      st.lastCtl = ctlSig;
       const saved = ["ccForm", "ccPaste", "ccTip", "ccSpeedS", "ccFanS", "ccVoteS"].map((id) => $(id)).filter(Boolean);
       const focused = document.activeElement?.id;
       const scroll = bank.scrollTop;
-      bank.innerHTML = controlsHtml();
+      bank.innerHTML = ctl;
       saved.forEach((el) => { const fresh = $(el.id); if (fresh && fresh !== el) fresh.replaceWith(el); });
       bank.scrollTop = scroll;
       if (focused) $(focused)?.focus({ preventScroll: true });

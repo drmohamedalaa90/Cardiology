@@ -102,6 +102,11 @@ async function publicGame(sql, g, players, games) {
   if (g.status !== "qualifier" && g.status !== "ready" && g.question_id) {
     const [f] = await sql`SELECT count(*)::int AS n, count(*) FILTER (WHERE correct)::int AS c FROM public.live_game_fan_answers WHERE game_id = ${g.id} AND question_id = ${g.question_id}`;
     fans = { answered: f.n, correct: correct === null ? null : f.c, total: Math.max(0, players.filter((p) => p.id !== String(g.contestant_id)).length) };
+    // How the fans answered, per choice: shown only once the right answer is revealed, so it never gives the answer away.
+    if (correct !== null) {
+      const rows = await sql`SELECT selected, count(*)::int AS n FROM public.live_game_fan_answers WHERE game_id = ${g.id} AND question_id = ${g.question_id} GROUP BY selected`;
+      fans.split = [0, 1, 2, 3].map((i) => rows.find((r) => r.selected === i)?.n || 0);
+    }
     if (help.type === "audience" && help.open) help.votes = f.n;
   }
   let answered = null, ranking = null;
@@ -179,6 +184,41 @@ async function meFor(sql, ep, g, guestId) {
   return me;
 }
 
+// One help for the competitor in the hot seat, from their phone or by the host on the stage.
+// Returns null when done, or [error, message, status] to send back.
+async function useHelp(sql, ep, event, g, type, friendId) {
+  if (!g || g.status !== "playing" || g.answer_state !== "open") return ["not_open", "Helps are used before locking an answer."];
+  if (!HELPS.includes(type)) return ["invalid_help", "Unknown help.", 400];
+  if ((g.lifelines || {})[type]) return ["help_used", "This help was already used."];
+  if (g.help?.type && !g.help.done) return ["help_running", "Finish the current help first."];
+  const lifelines = { ...(g.lifelines || {}), [type]: true };
+  const [q] = await sql`SELECT correct, stars FROM public.live_game_questions WHERE id = ${g.question_id}`;
+  if (!q) return ["no_question", "No question on screen."];
+  if (type === "fifty") {
+    const wrong = [0, 1, 2, 3].filter((i) => i !== q.correct);
+    const keep = wrong[crypto.getRandomValues(new Uint8Array(1))[0] % 3];
+    const removed = wrong.filter((i) => i !== keep);
+    await sql`UPDATE public.live_games SET lifelines = ${sql.json(lifelines)}, removed = ${sql.json(removed)}, help = ${sql.json({ type, done: true })}, updated_at = now() WHERE id = ${g.id}`;
+  } else if (type === "audience") {
+    // Fans who already answered are counted; the others get the vote timer to answer.
+    await sql`UPDATE public.live_games SET lifelines = ${sql.json(lifelines)}, help = ${sql.json({ type, open: true })},
+        closes_at = now() + make_interval(secs => ${ep.vote_s}), updated_at = now() WHERE id = ${g.id}`;
+  } else if (type === "friend") {
+    if (!UUID_RE.test(friendId) || friendId === String(g.contestant_id)) return ["invalid_friend", "Choose a friend from the registered players.", 400];
+    const [f] = await sql`SELECT gu.name FROM public.live_episode_players p JOIN public.live_event_guests gu ON gu.guest_id = p.guest_id WHERE p.episode_id = ${ep.id} AND p.guest_id = ${friendId}`;
+    if (!f) return ["invalid_friend", "The friend must be one of the registered players.", 400];
+    await sql`UPDATE public.live_games SET lifelines = ${sql.json(lifelines)}, help = ${sql.json({ type, friend_id: friendId, friend_name: f.name })}, updated_at = now() WHERE id = ${g.id}`;
+  } else if (type === "expert") {
+    await sql`UPDATE public.live_games SET lifelines = ${sql.json(lifelines)}, help = ${sql.json({ type })}, updated_at = now() WHERE id = ${g.id}`;
+  } else if (type === "switch") {
+    const next = await pickQuestion(sql, event.id, q.stars, [String(g.question_id)]);
+    if (!next) return ["no_spare", `There is no other ${starWord(q.stars)} question left in the bank.`];
+    await sql`UPDATE public.live_games SET lifelines = ${sql.json(lifelines)}, question_id = ${next.id}, used_questions = ${sql.json([...(g.used_questions || []), next.id])},
+        removed = '[]'::jsonb, help = ${sql.json({ type, done: true })}, opened_at = now(), closes_at = now() + make_interval(secs => ${ep.fan_s}), updated_at = now() WHERE id = ${g.id}`;
+  }
+  return null;
+}
+
 export async function gameGuest({ sql, env, origin, reply, body, event, guest, method }) {
   const ep = await currentEpisode(sql, event.id);
   let g = await currentGame(sql, ep);
@@ -237,37 +277,8 @@ export async function gameGuest({ sql, env, origin, reply, body, event, guest, m
         scored_questions = ${sql.json([...(g.scored_questions || []), String(g.question_id)])}, updated_at = now() WHERE id = ${g.id}`;
   } else if (action === "game_help") {
     if (!isContestant) return fail("not_contestant", "Only the player in the hot seat uses helps.", 403);
-    if (g.status !== "playing" || g.answer_state !== "open") return fail("not_open", "Helps are used before locking an answer.");
-    const type = String(body.type || "");
-    if (!HELPS.includes(type)) return fail("invalid_help", "Unknown help.", 400);
-    if ((g.lifelines || {})[type]) return fail("help_used", "This help was already used.");
-    if (g.help?.type && !g.help.done) return fail("help_running", "Finish the current help first.");
-    const lifelines = { ...(g.lifelines || {}), [type]: true };
-    const [q] = await sql`SELECT correct, stars FROM public.live_game_questions WHERE id = ${g.question_id}`;
-    if (!q) return fail("no_question", "No question on screen.");
-    if (type === "fifty") {
-      const wrong = [0, 1, 2, 3].filter((i) => i !== q.correct);
-      const keep = wrong[crypto.getRandomValues(new Uint8Array(1))[0] % 3];
-      const removed = wrong.filter((i) => i !== keep);
-      await sql`UPDATE public.live_games SET lifelines = ${sql.json(lifelines)}, removed = ${sql.json(removed)}, help = ${sql.json({ type, done: true })}, updated_at = now() WHERE id = ${g.id}`;
-    } else if (type === "audience") {
-      // Fans who already answered are counted; the others get the vote timer to answer.
-      await sql`UPDATE public.live_games SET lifelines = ${sql.json(lifelines)}, help = ${sql.json({ type, open: true })},
-          closes_at = now() + make_interval(secs => ${ep.vote_s}), updated_at = now() WHERE id = ${g.id}`;
-    } else if (type === "friend") {
-      const friendId = String(body.friend_id || "");
-      if (!UUID_RE.test(friendId) || friendId === guest.id) return fail("invalid_friend", "Choose a friend from the registered players.", 400);
-      const [f] = await sql`SELECT gu.name FROM public.live_episode_players p JOIN public.live_event_guests gu ON gu.guest_id = p.guest_id WHERE p.episode_id = ${ep.id} AND p.guest_id = ${friendId}`;
-      if (!f) return fail("invalid_friend", "Your friend must be one of the registered players.", 400);
-      await sql`UPDATE public.live_games SET lifelines = ${sql.json(lifelines)}, help = ${sql.json({ type, friend_id: friendId, friend_name: f.name })}, updated_at = now() WHERE id = ${g.id}`;
-    } else if (type === "expert") {
-      await sql`UPDATE public.live_games SET lifelines = ${sql.json(lifelines)}, help = ${sql.json({ type })}, updated_at = now() WHERE id = ${g.id}`;
-    } else if (type === "switch") {
-      const next = await pickQuestion(sql, event.id, q.stars, [String(g.question_id)]);
-      if (!next) return fail("no_spare", `There is no other ${starWord(q.stars)} question left in the bank.`);
-      await sql`UPDATE public.live_games SET lifelines = ${sql.json(lifelines)}, question_id = ${next.id}, used_questions = ${sql.json([...(g.used_questions || []), next.id])},
-          removed = '[]'::jsonb, help = ${sql.json({ type, done: true })}, opened_at = now(), closes_at = now() + make_interval(secs => ${ep.fan_s}), updated_at = now() WHERE id = ${g.id}`;
-    }
+    const err = await useHelp(sql, ep, event, g, String(body.type || ""), String(body.friend_id || ""));
+    if (err) return fail(...err);
   } else if (action === "game_friend") {
     if (!g || g.help?.type !== "friend" || g.help.friend_id !== guest.id || g.help.done) return fail("not_friend", "You are not the friend for this question.", 403);
     const selected = choice();
@@ -437,6 +448,10 @@ export async function gameAdmin({ sql, env, origin, reply, body, event, method }
           const help = g.help?.type === "audience" && g.help.open ? await closeVote(sql, g) : g.help || {};
           await sql`UPDATE public.live_games SET answer = ${selected}, answer_state = 'locked', help = ${sql.json(help)},
               closes_at = CASE WHEN closes_at IS NULL OR closes_at > now() - interval '2 seconds' THEN now() - interval '2 seconds' ELSE closes_at END, updated_at = now() WHERE id = ${g.id}`;
+        } else if (action === "game_help") {
+          // The host uses a help for the competitor (they asked for it aloud).
+          const err = await useHelp(sql, ep, event, g, String(body.type || ""), String(body.friend_id || ""));
+          if (err) return fail(...err);
         } else if (action === "game_reveal") {
           if (g.status !== "playing" || g.answer_state !== "locked") return fail("not_locked", "Wait for the final answer.");
           const [q] = await sql`SELECT correct FROM public.live_game_questions WHERE id = ${g.question_id}`;
