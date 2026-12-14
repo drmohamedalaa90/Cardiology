@@ -155,6 +155,41 @@ async function pickQuestion(sql, eventId, stars, exclude = []) {
 }
 const starWord = (s) => (s === 0 ? "speed" : "★".repeat(s));
 
+/* ---------- episode planner: the host's chosen questions per competitor ---------- */
+// Before the plans table exists every plan lookup is empty, so the game still runs on random questions.
+const noPlans = (e) => { if (String(e?.code) === "42P01") return true; throw e; };
+// The competitor number in the hot seat now (or next): finished competitors of the episode + 1.
+async function slotOf(sql, ep) {
+  const [{ n }] = await sql`SELECT count(*)::int AS n FROM public.live_games WHERE episode_id = ${ep.id} AND contestant_id IS NOT NULL AND status IN ('won', 'lost', 'walked', 'ended')`;
+  return n + 1;
+}
+async function planOf(sql, eventId, ep, slot) {
+  try {
+    const [p] = await sql`SELECT * FROM public.live_game_plans WHERE event_id = ${eventId} AND episode_number = ${ep.number} AND slot = ${slot}`;
+    return p || null;
+  } catch (e) { noPlans(e); return null; }
+}
+// Questions kept for competitors who have not played yet (the current one included): random draws leave them alone.
+async function reserved(sql, eventId, ep, slot) {
+  try {
+    const rows = await sql`SELECT speed_question_id::text AS s, questions FROM public.live_game_plans
+      WHERE event_id = ${eventId} AND (episode_number > ${ep.number} OR (episode_number = ${ep.number} AND slot >= ${slot}))`;
+    return rows.flatMap((r) => [r.s, ...(Array.isArray(r.questions) ? r.questions : [])]).filter(Boolean).map(String);
+  } catch (e) { noPlans(e); return []; }
+}
+// The planned question for this step if it is still in the bank and unused, otherwise a random free one.
+async function nextQuestion(sql, eventId, ep, stars, level, exclude = []) {
+  const slot = await slotOf(sql, ep);
+  const plan = await planOf(sql, eventId, ep, slot);
+  const want = plan ? (level === 0 ? plan.speed_question_id : (Array.isArray(plan.questions) ? plan.questions[level - 1] : null)) : null;
+  if (want && UUID_RE.test(String(want)) && !exclude.map(String).includes(String(want))) {
+    const [q] = await sql`SELECT id::text AS id FROM public.live_game_questions WHERE id = ${String(want)} AND event_id = ${eventId}`;
+    const [u] = q ? await sql`SELECT 1 AS x FROM public.live_games WHERE event_id = ${eventId} AND used_questions @> to_jsonb(${q.id}::text) LIMIT 1` : [];
+    if (q && !u) return q;
+  }
+  return pickQuestion(sql, eventId, stars, [...exclude, ...(await reserved(sql, eventId, ep, slot))]);
+}
+
 async function closeVote(sql, g) {
   const rows = await sql`SELECT selected, count(*)::int AS n FROM public.live_game_fan_answers WHERE game_id = ${g.id} AND question_id = ${g.question_id} GROUP BY selected`;
   const counts = [0, 1, 2, 3].map((i) => rows.find((r) => r.selected === i)?.n || 0);
@@ -211,7 +246,7 @@ async function useHelp(sql, ep, event, g, type, friendId) {
   } else if (type === "expert") {
     await sql`UPDATE public.live_games SET lifelines = ${sql.json(lifelines)}, help = ${sql.json({ type })}, updated_at = now() WHERE id = ${g.id}`;
   } else if (type === "switch") {
-    const next = await pickQuestion(sql, event.id, q.stars, [String(g.question_id)]);
+    const next = await pickQuestion(sql, event.id, q.stars, [String(g.question_id), ...(await reserved(sql, event.id, ep, await slotOf(sql, ep)))]);
     if (!next) return ["no_spare", `There is no other ${starWord(q.stars)} question left in the bank.`];
     await sql`UPDATE public.live_games SET lifelines = ${sql.json(lifelines)}, question_id = ${next.id}, used_questions = ${sql.json([...(g.used_questions || []), next.id])},
         removed = '[]'::jsonb, help = ${sql.json({ type, done: true })}, opened_at = now(), closes_at = now() + make_interval(secs => ${ep.fan_s}), updated_at = now() WHERE id = ${g.id}`;
@@ -314,7 +349,13 @@ export async function gameAdmin({ sql, env, origin, reply, body, event, method }
     const episodes = await sql`SELECT id::text AS id, number, status FROM public.live_game_episodes WHERE event_id = ${event.id} ORDER BY number DESC LIMIT 20`;
     let fans = null;
     if (ep) fans = (await fanBoard(sql, ep)).slice(0, 10);
-    return { game: state, key, audience, questions, episodes, fans, now: Date.now() };
+    let plans = [];
+    try {
+      plans = await sql`SELECT id::text AS id, episode_number, slot, speed_question_id::text AS speed, questions FROM public.live_game_plans WHERE event_id = ${event.id} ORDER BY episode_number, slot`;
+    } catch (e) { noPlans(e); plans = null; }
+    // Which planned competitor plays now (or next) in the current episode.
+    const slot = ep && ep.status === "open" ? { episode: ep.number, slot: await slotOf(sql, ep) } : null;
+    return { game: state, key, audience, questions, episodes, fans, plans, slot, now: Date.now() };
   };
   if (method === "GET") return reply(await adminView(), 200, origin);
   const action = String(body.action || "");
@@ -353,6 +394,39 @@ export async function gameAdmin({ sql, env, origin, reply, body, event, method }
           await sql`INSERT INTO public.live_game_questions (event_id, stars, question, options, correct) VALUES (${event.id}, ${stars}, ${p.question}, ${sql.json(p.options)}, ${p.correct})`;
         }
       }
+    }
+    return reply({ ok: true, ...(await adminView()) }, 200, origin);
+  }
+
+  // ----- episode planner -----
+  if (action === "game_plan_save" || action === "game_plan_delete") {
+    const epNo = Number(body.episode_number), slot = Number(body.slot);
+    if (!Number.isInteger(epNo) || epNo < 1 || epNo > 99 || !Number.isInteger(slot) || slot < 1 || slot > 30) return fail("invalid_plan", "Choose the episode and competitor.", 400);
+    try {
+      if (action === "game_plan_delete") {
+        await sql`DELETE FROM public.live_game_plans WHERE event_id = ${event.id} AND episode_number = ${epNo} AND slot = ${slot}`;
+      } else {
+        const id = (v) => (v && UUID_RE.test(String(v)) ? String(v) : null);
+        const speed = id(body.speed_question_id);
+        const list = Array.from({ length: 15 }, (_, i) => id(Array.isArray(body.questions) ? body.questions[i] : null));
+        const ids = [speed, ...list].filter(Boolean);
+        if (new Set(ids).size !== ids.length) return fail("duplicate_question", "The same question is chosen twice for this competitor.", 400);
+        if (ids.length) {
+          const found = await sql`SELECT id::text AS id FROM public.live_game_questions WHERE event_id = ${event.id} AND id = ANY(${ids}::uuid[])`;
+          if (found.length !== ids.length) return fail("unknown_question", "A chosen question is no longer in the question bank. Reload and choose again.", 400);
+          const others = await sql`SELECT episode_number, slot, speed_question_id::text AS s, questions FROM public.live_game_plans
+            WHERE event_id = ${event.id} AND NOT (episode_number = ${epNo} AND slot = ${slot})`;
+          for (const o of others) {
+            const theirs = new Set([o.s, ...(Array.isArray(o.questions) ? o.questions : [])].filter(Boolean).map(String));
+            if (ids.some((x) => theirs.has(x))) return fail("question_planned", `A chosen question is already planned for Episode ${o.episode_number} · Competitor ${o.slot}.`);
+          }
+        }
+        await sql`INSERT INTO public.live_game_plans (event_id, episode_number, slot, speed_question_id, questions)
+          VALUES (${event.id}, ${epNo}, ${slot}, ${speed}, ${sql.json(list)})
+          ON CONFLICT (event_id, episode_number, slot) DO UPDATE SET speed_question_id = EXCLUDED.speed_question_id, questions = EXCLUDED.questions, updated_at = now()`;
+      }
+    } catch (e) {
+      if (noPlans(e)) return fail("planner_unavailable", "The episode planner is not set up on the database yet.", 503);
     }
     return reply({ ok: true, ...(await adminView()) }, 200, origin);
   }
@@ -399,7 +473,7 @@ export async function gameAdmin({ sql, env, origin, reply, body, event, method }
 
       if (action === "game_speed_start") {
         if (g && ["playing"].includes(g.status)) return fail("wrong_step", "Finish the current competitor first.");
-        const q = await pickQuestion(sql, event.id, 0);
+        const q = await nextQuestion(sql, event.id, ep, 0, 0);
         if (!q) return fail("no_speed_question", "Add a speed question (⚡) to the question bank first.");
         const [{ n }] = await sql`SELECT count(*)::int AS n FROM public.live_episode_players WHERE episode_id = ${ep.id}`;
         if (n - played.length <= 0) return fail("no_players", "Nobody new has registered yet.");
@@ -435,7 +509,7 @@ export async function gameAdmin({ sql, env, origin, reply, body, event, method }
           else return fail("wrong_step", "Reveal the answer before the next question.");
           if (level > 15) return fail("finished", "The ladder is complete.");
           const stars = starsFor(level);
-          const q = await pickQuestion(sql, event.id, stars);
+          const q = await nextQuestion(sql, event.id, ep, stars, level);
           if (!q) return fail("no_question", `No unused ${starWord(stars)} question left. Add more to the question bank.`);
           await sql`UPDATE public.live_games SET status = 'playing', level = ${level}, question_id = ${q.id}, used_questions = ${sql.json([...(g.used_questions || []), q.id])},
               removed = '[]'::jsonb, help = '{}'::jsonb, answer = NULL, answer_state = 'open', opened_at = now(),

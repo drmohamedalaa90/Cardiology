@@ -3,7 +3,7 @@
 // and a star-rated question bank (questions 1-3 one star ... 13-15 five stars).
 // Admin: stage (projector), step-by-step controls and the question bank.
 // Guests: register, speed question, hot seat with helps, fan answers, friend answer.
-import { parsePastedQuestion } from "./acl-live-core.js?v=20261215i";
+import { parsePastedQuestion } from "./acl-live-core.js?v=20261215j";
 
 export const LADDER = [100, 200, 300, 500, 1000, 2000, 5000, 10000, 25000, 50000, 100000, 250000, 500000, 750000, 1000000];
 const CHECKPOINTS = [5, 10];
@@ -56,8 +56,131 @@ const SOUND = {
     if (!on) return;
     const beat = () => { tone(62, 0, 0.16, { type: "sine", vol: 0.5 }); tone(55, 0.2, 0.18, { type: "sine", vol: 0.4 }); };
     beat(); beatTimer = setInterval(beat, 900);
+  },
+  // Safe points (questions 5 and 10): a grand brass fanfare with a timpani roll.
+  safe() {
+    const a = audio(); if (!a || muted) return;
+    const t0 = a.currentTime + 0.05;
+    timpani(t0, 1.1);
+    const D = [146.8, 185, 220, 293.7], G = [146.8, 196, 246.9, 293.7], A = [164.8, 220, 277.2, 329.6], D2 = [146.8, 220, 293.7, 370, 440, 587.3];
+    [[D, 0.9, 0.45], [G, 1.4, 0.45], [A, 1.9, 0.55], [D2, 2.55, 2.6]].forEach(([ch, at, dur]) => ch.forEach((f) => brass(f, t0 + at, dur, 0.05)));
+    [587.3, 740, 880, 1174.7].forEach((f, i) => note(f, t0 + 2.55 + i * 0.09, 1.9, { type: "triangle", vol: 0.05 }));
+    timpani(t0 + 2.5, 0.5);
+  },
+  // Wrong answer: the crowd groans "Ohh…", then a sad descending trombone.
+  wrong2() {
+    const a = audio(); if (!a || muted) return;
+    const t0 = a.currentTime + 0.05;
+    const f1 = a.createBiquadFilter(), f2 = a.createBiquadFilter(), g = a.createGain();
+    f1.type = f2.type = "bandpass"; f1.frequency.value = 480; f1.Q.value = 5; f2.frequency.value = 820; f2.Q.value = 7;
+    g.gain.value = 1; f1.connect(g); f2.connect(g); g.connect(a.destination);
+    for (let i = 0; i < 16; i++) {
+      const o = a.createOscillator(), v = a.createGain(), s = t0 + Math.random() * 0.14, f = 130 + Math.random() * 170;
+      o.type = "sawtooth"; o.frequency.setValueAtTime(f * 1.06, s); o.frequency.exponentialRampToValueAtTime(f * 0.86, s + 1.9);
+      v.gain.setValueAtTime(0.0001, s); v.gain.exponentialRampToValueAtTime(0.045, s + 0.28); v.gain.setValueAtTime(0.045, s + 0.8); v.gain.exponentialRampToValueAtTime(0.0001, s + 2.1);
+      o.connect(v); v.connect(f1); v.connect(f2); o.start(s); o.stop(s + 2.2);
+    }
+    const n = a.createBufferSource(), nf = a.createBiquadFilter(), ng = a.createGain();
+    n.buffer = noise(); nf.type = "bandpass"; nf.frequency.value = 650; nf.Q.value = 1.2;
+    ng.gain.setValueAtTime(0.0001, t0); ng.gain.exponentialRampToValueAtTime(0.05, t0 + 0.3); ng.gain.exponentialRampToValueAtTime(0.0001, t0 + 1.9);
+    n.connect(nf).connect(ng).connect(a.destination); n.start(t0); n.stop(t0 + 2);
+    [[196, 0.42], [185, 0.42], [174.6, 0.42], [164.8, 1.5]].reduce((at, [f, d], i) => { brass(f, t0 + at, d, 0.07, i === 3 ? 6 : 0); return at + d + 0.04; }, 1.7);
   }
 };
+
+/* ---------- original game music (synthesised): question bed and suspense ---------- */
+let noiseBuf = null;
+function noise() {
+  const a = audio();
+  if (!noiseBuf) { noiseBuf = a.createBuffer(1, a.sampleRate * 2, a.sampleRate); const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; }
+  return noiseBuf;
+}
+// One note at an absolute time, optionally into a given bus.
+function note(freq, t, dur, { type = "triangle", vol = 0.1, dest = null, cutoff = 0 } = {}) {
+  const a = audio(); if (!a || muted) return;
+  const o = a.createOscillator(), g = a.createGain();
+  o.type = type; o.frequency.setValueAtTime(freq, t);
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + Math.min(0.03, dur / 3)); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  let node = o.connect(g);
+  if (cutoff) { const f = a.createBiquadFilter(); f.type = "lowpass"; f.frequency.value = cutoff; node = node.connect(f); }
+  node.connect(dest || a.destination); o.start(t); o.stop(t + dur + 0.05);
+}
+function brass(freq, t, dur, vol, vibrato = 0) {
+  const a = audio(); if (!a || muted) return;
+  const o = a.createOscillator(), o2 = a.createOscillator(), f = a.createBiquadFilter(), g = a.createGain();
+  o.type = o2.type = "sawtooth"; o.frequency.setValueAtTime(freq, t); o2.frequency.setValueAtTime(freq * 1.004, t);
+  f.type = "lowpass"; f.frequency.setValueAtTime(500, t); f.frequency.linearRampToValueAtTime(2600, t + 0.08); f.frequency.linearRampToValueAtTime(1500, t + dur);
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.06); g.gain.setValueAtTime(vol, t + dur * 0.7); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  if (vibrato) { const l = a.createOscillator(), lg = a.createGain(); l.frequency.value = vibrato; lg.gain.value = freq * 0.03; l.connect(lg); lg.connect(o.frequency); lg.connect(o2.frequency); l.start(t + 0.3); l.stop(t + dur); }
+  o.connect(f); o2.connect(f); f.connect(g).connect(a.destination);
+  o.start(t); o2.start(t); o.stop(t + dur + 0.05); o2.stop(t + dur + 0.05);
+}
+function timpani(t, roll) {
+  const a = audio(); if (!a || muted) return;
+  for (let x = 0; x < roll; x += 0.07) {
+    const o = a.createOscillator(), g = a.createGain(), v = 0.05 + (x / roll) * 0.2;
+    o.type = "sine"; o.frequency.setValueAtTime(95, t + x); o.frequency.exponentialRampToValueAtTime(70, t + x + 0.25);
+    g.gain.setValueAtTime(0.0001, t + x); g.gain.exponentialRampToValueAtTime(v, t + x + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t + x + 0.3);
+    o.connect(g).connect(a.destination); o.start(t + x); o.stop(t + x + 0.35);
+  }
+}
+const MUSIC = (() => {
+  let mode = "none", level = 0, bus = null, timer = null, step = 0, nextAt = 0, drones = [];
+  // A minor game-show ostinato: Am – F – Dm – E, the bass and tempo rise with the level.
+  const CHORDS = [[220, 261.6, 329.6], [174.6, 220, 261.6], [146.8, 174.6, 220], [164.8, 207.7, 246.9]];
+  function stop() {
+    clearInterval(timer); timer = null;
+    const a = ac, b = bus, ds = drones;
+    bus = null; drones = [];
+    if (a && b) { b.gain.cancelScheduledValues(a.currentTime); b.gain.setTargetAtTime(0.0001, a.currentTime, 0.2); setTimeout(() => { ds.forEach((n) => { try { n.stop(); } catch {} }); try { b.disconnect(); } catch {} }, 1500); }
+  }
+  function questionBed() {
+    const a = audio();
+    const beat = Math.max(0.2, 0.3 - level * 0.006); // eighth notes
+    while (nextAt < a.currentTime + 0.25) {
+      const bar = Math.floor(step / 8), ch = CHORDS[bar % 4], i = step % 8;
+      note(ch[[0, 1, 2, 1, 0, 2, 1, 2][i]] * 2, nextAt, beat * 0.9, { type: "triangle", vol: 0.035, dest: bus, cutoff: 2400 });
+      if (i % 4 === 0) note(ch[0] / 2, nextAt, beat * 3.6, { type: "sawtooth", vol: 0.04 + Math.min(level, 15) * 0.002, dest: bus, cutoff: 420 });
+      if (i === 0) ch.forEach((f) => note(f, nextAt, beat * 8, { type: "sine", vol: 0.018, dest: bus }));
+      if (level >= 6 && i % 2 === 0) note(58, nextAt, 0.14, { type: "sine", vol: 0.09, dest: bus });
+      nextAt += beat; step++;
+    }
+  }
+  function suspense() {
+    const a = audio();
+    // Ticking clock and a deep string swell every two seconds over a rising drone.
+    while (nextAt < a.currentTime + 0.25) {
+      const s = a.createBufferSource(), f = a.createBiquadFilter(), g = a.createGain();
+      s.buffer = noise(); f.type = "highpass"; f.frequency.value = step % 2 ? 5200 : 7000;
+      g.gain.setValueAtTime(0.0001, nextAt); g.gain.exponentialRampToValueAtTime(step % 2 ? 0.03 : 0.05, nextAt + 0.005); g.gain.exponentialRampToValueAtTime(0.0001, nextAt + 0.06);
+      s.connect(f).connect(g).connect(bus); s.start(nextAt, Math.random()); s.stop(nextAt + 0.08);
+      if (step % 4 === 0) [110, 130.8].forEach((fr) => note(fr, nextAt, 2.2, { type: "sawtooth", vol: 0.025, dest: bus, cutoff: 700 }));
+      nextAt += 0.5; step++;
+    }
+  }
+  function start(kind) {
+    const a = audio(); if (!a) return;
+    bus = a.createGain(); bus.gain.setValueAtTime(0.0001, a.currentTime); bus.gain.exponentialRampToValueAtTime(1, a.currentTime + 0.6); bus.connect(a.destination);
+    step = 0; nextAt = a.currentTime + 0.1;
+    if (kind === "suspense") {
+      const f = a.createBiquadFilter(), g = a.createGain();
+      f.type = "lowpass"; f.frequency.setValueAtTime(180, a.currentTime); f.frequency.linearRampToValueAtTime(900, a.currentTime + 25);
+      g.gain.value = 0.05; f.connect(g).connect(bus);
+      [55, 55.4, 82.4].forEach((fr) => { const o = a.createOscillator(); o.type = "sawtooth"; o.frequency.value = fr; o.connect(f); o.start(); drones.push(o); });
+    }
+    const run = kind === "suspense" ? suspense : questionBed;
+    run(); timer = setInterval(run, 60);
+  }
+  return {
+    set(next, lv = 0) {
+      if (muted || (next !== "none" && !audio())) next = "none";
+      if (next === mode && (next !== "question" || lv === level)) return;
+      stop(); mode = next; level = lv;
+      SOUND.heartbeat(next === "suspense");
+      if (next !== "none") start(next);
+    }
+  };
+})();
 
 /* ---------- shared pieces ---------- */
 function ladderHtml(g) {
@@ -189,18 +312,26 @@ export function createGameAdmin({ api, joinHtml }) {
     if (open && !st.busy && Date.now() - st.lastPoll > 2000) { st.lastPoll = Date.now(); void load(); }
   });
 
+  // Background music follows the game: a bed while the question is open, suspense once the answer is locked.
+  function musicFor(state) {
+    const g = state?.game;
+    if (!st.on || !st.presenter() || !g || state.episode?.screen === "standings") return MUSIC.set("none");
+    if (g.status === "qualifier") return MUSIC.set("question", 12);
+    if (g.status === "playing" && g.answer_state === "open") return MUSIC.set("question", g.level);
+    if (g.status === "playing" && g.answer_state === "locked") return MUSIC.set("suspense");
+    return MUSIC.set("none");
+  }
   function sounds(state) {
     const g = state?.game, p = st.prev?.game, ep = state?.episode, pe = st.prev?.episode;
     st.prev = state;
-    if (!st.presenter() || !state) { SOUND.heartbeat(false); return; }
+    if (!st.presenter() || !state) { MUSIC.set("none"); return; }
+    musicFor(state);
     if (ep && pe && ep.screen === "standings" && pe.screen !== "standings") SOUND.big();
     if (!g || !p || p.id !== g.id) return;
-    const locked = g.answer_state === "locked";
-    if (locked !== (p.answer_state === "locked")) SOUND.heartbeat(locked);
     if (g.answer_state === "correct" && p.answer_state !== "correct") {
-      if (g.status === "won") SOUND.big(); else if (CHECKPOINTS.includes(g.level)) SOUND.checkpoint(); else SOUND.correct();
+      if (g.status === "won") SOUND.big(); else if (CHECKPOINTS.includes(g.level)) SOUND.safe(); else SOUND.correct();
     }
-    if (g.answer_state === "wrong" && p.answer_state !== "wrong") SOUND.wrong();
+    if (g.answer_state === "wrong" && p.answer_state !== "wrong") SOUND.wrong2();
     if (g.status === "walked" && p.status !== "walked") SOUND.correct();
     if (g.status === "ready" && p.status !== "ready" && g.contestant) SOUND.checkpoint();
     if (g.question?.id && g.question.id !== p.question?.id && (g.status === "playing" || g.status === "qualifier")) SOUND.question();
@@ -234,7 +365,7 @@ export function createGameAdmin({ api, joinHtml }) {
         <div class="cc-top">${helpsHtml(g, { clickable: canAct && !helpRunning })}<div class="cc-player"><span>Episode ${ep.number} · in the hot seat</span><strong>${esc(g.contestant?.name || "")}</strong></div></div>
         ${ended ? `<div class="cc-final">${COIN}<span>${resultTitle(g)}</span><strong>${fmt(g.prize)}</strong><em>CardioCoins</em></div>` : ""}
         ${friendBox || helpBox(g)}
-        ${g.question ? `<p class="cc-kick">QUESTION ${g.level} ${starsHtml(g.question.stars || starsFor(g.level))} FOR ${fmt(LADDER[g.level - 1])} CARDIOCOINS</p><h2 class="hlp-question">${esc(g.question.text)}</h2>${answersHtml(g, { clickable: canAct ? "data-cc-lock" : "" })}${fansLine(g)}` : ""}
+        ${g.question ? `<p class="cc-kick">QUESTION ${g.level} FOR ${fmt(LADDER[g.level - 1])} CARDIOCOINS</p><h2 class="hlp-question">${esc(g.question.text)}</h2>${answersHtml(g, { clickable: canAct ? "data-cc-lock" : "" })}${fansLine(g)}` : ""}
         ${ended && ep.standings?.length ? standingsHtml(ep, { compact: true }) : ""}
       </div><aside class="cc-side">${COIN}${ladderHtml(g)}</aside></div>`;
   }
@@ -283,7 +414,7 @@ export function createGameAdmin({ api, joinHtml }) {
         (resumable.length ? `<p class="cc-note">Or continue: ${resumable.map((e) => `<button type="button" class="ghost" data-cc-resume="${e.id}">Episode ${e.number}</button>`).join(" ")}</p>` : "");
     } else {
       const t = ep.timers;
-      const timerLine = `<p class="cc-note">Episode <b>${ep.number}</b> · ⚡ ${t.speed}s · 👥 fans ${t.fan}s · 📊 vote ${t.vote}s <button type="button" class="cc-link" data-cc="timersopen">Edit timers</button></p>${st.timersOpen ? timersForm(ep) : ""}`;
+      const timerLine = `<p class="cc-note">Episode <b>${ep.number}</b> · ⚡ ${t.speed}s · 👥 fans ${t.fan}s · 📊 vote ${t.vote}s <button type="button" class="cc-link" data-cc="timersopen">Edit timers</button></p>${st.timersOpen ? timersForm(ep) : ""}${planLine()}`;
       if (!g || ["won", "lost", "walked", "ended"].includes(g.status)) {
         step = (g && g.contestant ? `<p>${esc(g.contestant.name)} ${g.status === "won" ? "won" : g.status === "walked" ? "walked away with" : "leaves with"} <b>${fmt(g.prize)}</b> CardioCoins.</p>` : `<p><b>${players.length}</b> registered.</p>`) +
           `<button type="button" class="primary" data-cc="speed">⚡ Next competitor: speed question</button>${pickPlayer("Or choose the competitor")}` +
@@ -310,6 +441,74 @@ export function createGameAdmin({ api, joinHtml }) {
     return `<div class="cc-ctl">${head}${err}<div class="cc-step">${step}</div>${bankHtml()}</div>`;
   }
 
+  /* ----- episode planner: Episode N · Competitor 1, 2, 3 … with chosen questions ----- */
+  const planKey = (p) => `${p.episode_number}-${p.slot}`;
+  // Question id -> "Episode 1 · Competitor 2" for every saved plan except the one open in the editor.
+  function plannedWhere(exceptKey = "") {
+    const map = new Map();
+    for (const p of st.data?.plans || []) {
+      if (planKey(p) === exceptKey) continue;
+      [p.speed, ...(p.questions || [])].filter(Boolean).forEach((id) => map.set(String(id), `E${p.episode_number}·C${p.slot}`));
+    }
+    return map;
+  }
+  // Which plan the competitor in the hot seat (or the next one) uses.
+  function planLine() {
+    const now = st.data?.slot;
+    if (!now || !st.data?.plans) return "";
+    const p = st.data.plans.find((x) => x.episode_number === now.episode && x.slot === now.slot);
+    return `<p class="cc-note">📋 Competitor ${now.slot} of episode ${now.episode}: ${p ? `your planned questions (${[p.speed, ...(p.questions || [])].filter(Boolean).length}/16 chosen, the rest random)` : "no plan, random questions"}</p>`;
+  }
+  function plannerHtml() {
+    const plans = st.data?.plans;
+    if (plans === null) return `<section class="cc-editor cc-plan"><h3>📋 Episode planner</h3><p class="cc-note">The planner needs a small database update first. Until then every question is drawn at random.</p></section>`;
+    if (!plans) return "";
+    const qs = st.data?.questions || [], byId = new Map(qs.map((q) => [q.id, q]));
+    const now = st.data?.slot; // { episode, slot } playing now or next
+    const pe = st.planEdit;
+    if (pe) {
+      const elsewhere = plannedWhere(`${pe.episode}-${pe.slot}`);
+      const chosen = [pe.speed, ...pe.questions];
+      const row = (label, i, stars) => {
+        const cur = chosen[i] || "";
+        const opts = qs.filter((q) => q.stars === stars).map((q) => {
+          const where = elsewhere.get(q.id), dupe = q.id !== cur && chosen.includes(q.id);
+          const why = q.used ? " · used" : where ? " · in " + where : dupe ? " · chosen above" : "";
+          return `<option value="${q.id}" ${q.id === cur ? "selected" : ""} ${(q.used || where || dupe) && q.id !== cur ? "disabled" : ""}>${esc(q.question.slice(0, 110))}${q.question.length > 110 ? "…" : ""}${why}</option>`;
+        }).join("");
+        const q = byId.get(cur);
+        return `<div class="cc-plan-row"><span class="cc-plan-n">${label}</span><div><select data-cc-plan="${i}"><option value="">🎲 Random ${STAR_NAMES[stars]} question</option>${opts}</select>${q ? `<small>Key ${L[q.correct]}: ${esc(q.options[q.correct])}</small>` : ""}</div></div>`;
+      };
+      const filled = chosen.filter(Boolean).length;
+      return `<section class="cc-editor cc-plan"><h3>📋 Episode ${pe.episode} · Competitor ${pe.slot}</h3>
+        ${pe.isNew ? `<div class="cc-row cc-plan-nums"><label>Episode <input type="number" id="ccPlanEp" min="1" max="99" value="${pe.episode}"></label><label>Competitor <input type="number" id="ccPlanSlot" min="1" max="30" value="${pe.slot}"></label></div>` : ""}
+        <p class="cc-note">${filled} of 16 chosen. Questions left on 🎲 are drawn at random when the competitor reaches them. “Change the question” always draws a random spare.</p>
+        <div class="cc-row"><button type="button" class="ghost" data-cc="planfill">🎲 Fill the empty ones now</button><button type="button" class="ghost" data-cc="planclear">Clear all</button></div>
+        ${row("⚡", 0, 0)}${Array.from({ length: 15 }, (_, i) => row(`Q${i + 1}<em>${fmt(LADDER[i])}</em>`, i + 1, starsFor(i + 1))).join("")}
+        <div class="hlp-form-actions"><button type="button" class="primary" data-cc="plansave">Save competitor ${pe.slot}</button><button type="button" class="ghost" data-cc="plancancel">Cancel</button></div></section>`;
+    }
+    const eps = [...new Set(plans.map((p) => p.episode_number))].sort((a, b) => a - b);
+    // The next episode to plan: after the last planned one, or the episode still open (or the next to start).
+    const last = (st.data?.episodes || [])[0];
+    const nextEp = eps.length ? Math.max(...eps) + 1 : last ? (last.status === "open" ? last.number : last.number + 1) : 1;
+    const list = eps.map((n) => {
+      const mine = plans.filter((p) => p.episode_number === n).sort((a, b) => a.slot - b.slot);
+      const nextSlot = Math.max(...mine.map((p) => p.slot)) + 1;
+      return `<div class="cc-plan-ep"><strong>Episode ${n}</strong>${mine.map((p) => {
+        const count = [p.speed, ...(p.questions || [])].filter(Boolean).length;
+        const isNow = now && now.episode === n && now.slot === p.slot;
+        return `<div class="cc-plan-item ${isNow ? "is-now" : ""}"><span>Competitor ${p.slot}${isNow ? " <b>· next / playing</b>" : ""}</span><small>${count}/16 chosen</small><button type="button" data-cc-planedit="${planKey(p)}">Edit</button><button type="button" class="danger" data-cc-plandel="${planKey(p)}">Remove</button></div>`;
+      }).join("")}<button type="button" class="ghost" data-cc-plannew="${n}-${nextSlot}">＋ Competitor ${nextSlot}</button></div>`;
+    }).join("");
+    return `<section class="cc-editor cc-plan"><h3>📋 Episode planner</h3>
+      <p class="cc-note">Choose each competitor's questions in advance. Competitor 1 is the first person in the hot seat of that episode, competitor 2 the next, and so on. Without a plan the questions are random.</p>
+      ${list}<button type="button" class="primary" data-cc-plannew="${nextEp}-1">＋ Plan episode ${nextEp}</button></section>`;
+  }
+  function openPlan(epNo, slot) {
+    const p = (st.data?.plans || []).find((x) => x.episode_number === epNo && x.slot === slot);
+    st.planEdit = { isNew: !p, episode: epNo, slot, speed: p?.speed || "", questions: Array.from({ length: 15 }, (_, i) => p?.questions?.[i] || "") };
+  }
+
   function bankHtml() {
     const qs = st.data?.questions || [];
     const count = (s) => ({ all: qs.filter((q) => q.stars === s).length, free: qs.filter((q) => q.stars === s && !q.used).length });
@@ -331,12 +530,13 @@ export function createGameAdmin({ api, joinHtml }) {
         <p class="cc-note" id="ccPasteInfo">${pasteInfo(parsed)}</p>
         <button type="button" class="primary" data-cc="addmany" ${good ? "" : "disabled"}>Add ${good || ""} ${STAR_NAMES[st.addStars]} question${good === 1 ? "" : "s"}</button></div>`;
     }
+    const planned = plannedWhere();
     const groups = [0, 1, 2, 3, 4, 5].map((s) => {
       const items = qs.filter((q) => q.stars === s);
       if (!items.length) return "";
-      return `<details class="cc-lv" ${st.open?.[s] ? "open" : ""} data-cc-group="${s}"><summary>${STAR_NAMES[s]} · ${count(s).free} unused of ${items.length}</summary>${items.map((q) => `<article class="hlp-q ${q.used ? "is-used" : ""}"><div><small>key ${L[q.correct]}${q.used ? " · used" : ""}</small><strong>${esc(q.question)}</strong></div><div class="hlp-q-actions"><button type="button" data-cc-edit="${q.id}">Edit</button><button type="button" class="danger" data-cc-del="${q.id}">Delete</button></div></article>`).join("")}</details>`;
+      return `<details class="cc-lv" ${st.open?.[s] ? "open" : ""} data-cc-group="${s}"><summary>${STAR_NAMES[s]} · ${count(s).free} unused of ${items.length}</summary>${items.map((q) => `<article class="hlp-q ${q.used ? "is-used" : ""}"><div><small>key ${L[q.correct]}${q.used ? " · used" : planned.has(q.id) ? " · 📋 " + planned.get(q.id) : ""}</small><strong>${esc(q.question)}</strong></div><div class="hlp-q-actions"><button type="button" data-cc-edit="${q.id}">Edit</button><button type="button" class="danger" data-cc-del="${q.id}">Delete</button></div></article>`).join("")}</details>`;
     }).join("");
-    return `<section class="cc-editor"><h3>Question bank</h3><div class="cc-chips">${chips}</div>
+    return plannerHtml() + `<section class="cc-editor"><h3>Question bank</h3><div class="cc-chips">${chips}</div>
       <p class="cc-note">${perComp > 0 ? `Enough unused questions for ${perComp} more competitor${perComp === 1 ? "" : "s"}.` : "Each competitor needs 1 speed question and 3 unused questions of every star level."} Extra questions are spares for “Change the question”. A question is used once per event.</p>
       ${form}${groups}</section>`;
   }
@@ -362,9 +562,41 @@ export function createGameAdmin({ api, joinHtml }) {
     if (t.dataset.ccEdit) { const q = st.data.questions.find((x) => x.id === t.dataset.ccEdit); st.editing = { ...q, options: [...q.options] }; st.render(); return; }
     if (t.dataset.ccDel) { if (confirm("Delete this question from the bank?")) await call({ action: "game_q_delete", id: t.dataset.ccDel }); return; }
     if (t.dataset.ccResume) { await call({ action: "game_episode_resume", id: t.dataset.ccResume }); return; }
+    const planArgs = (key) => { const [e, s] = key.split("-").map(Number); return [e, s]; };
+    if (t.dataset.ccPlannew || t.dataset.ccPlanedit) { openPlan(...planArgs(t.dataset.ccPlannew || t.dataset.ccPlanedit)); st.render(); $("hlpBank")?.querySelector(".cc-plan")?.scrollIntoView({ block: "start" }); return; }
+    if (t.dataset.ccPlandel) {
+      const [e, s] = planArgs(t.dataset.ccPlandel);
+      if (confirm(`Remove the plan for Episode ${e} · Competitor ${s}? Its questions go back to the bank as spares.`)) await call({ action: "game_plan_delete", episode_number: e, slot: s });
+      return;
+    }
+    if (a === "plancancel") { st.planEdit = null; st.render(); return; }
+    if (a === "planclear") { st.planEdit.speed = ""; st.planEdit.questions = st.planEdit.questions.map(() => ""); st.render(); return; }
+    if (a === "planfill") {
+      const pe = st.planEdit, elsewhere = plannedWhere(`${pe.episode}-${pe.slot}`), qs = st.data?.questions || [];
+      const taken = new Set([pe.speed, ...pe.questions].filter(Boolean));
+      const draw = (stars) => {
+        const free = qs.filter((q) => q.stars === stars && !q.used && !elsewhere.has(q.id) && !taken.has(q.id));
+        const q = free[Math.floor(Math.random() * free.length)];
+        if (q) taken.add(q.id);
+        return q?.id || "";
+      };
+      if (!pe.speed) pe.speed = draw(0);
+      pe.questions = pe.questions.map((id, i) => id || draw(starsFor(i + 1)));
+      st.render(); return;
+    }
+    if (a === "plansave") {
+      const pe = st.planEdit;
+      const epNo = pe.isNew ? Number($("ccPlanEp")?.value) : pe.episode, slot = pe.isNew ? Number($("ccPlanSlot")?.value) : pe.slot;
+      if (!(Number.isInteger(epNo) && epNo >= 1 && epNo <= 99 && Number.isInteger(slot) && slot >= 1 && slot <= 30)) { st.error = "Choose an episode (1–99) and a competitor number (1–30)."; st.render(); return; }
+      const exists = (st.data?.plans || []).some((p) => p.episode_number === epNo && p.slot === slot);
+      if (pe.isNew && exists && !confirm(`Episode ${epNo} · Competitor ${slot} already has a plan. Replace it?`)) return;
+      await call({ action: "game_plan_save", episode_number: epNo, slot, speed_question_id: pe.speed || null, questions: pe.questions.map((x) => x || null) });
+      if (!st.error) st.planEdit = null;
+      st.render(); return;
+    }
     if (!a) return;
     const timers = () => ({ speed_s: Number($("ccSpeedS")?.value), fan_s: Number($("ccFanS")?.value), vote_s: Number($("ccVoteS")?.value) });
-    if (a === "sound") { muted = !muted; localStorage.setItem("cc-muted", muted ? "1" : "0"); if (muted) SOUND.heartbeat(false); else audio(); st.render(); return; }
+    if (a === "sound") { muted = !muted; localStorage.setItem("cc-muted", muted ? "1" : "0"); if (muted) MUSIC.set("none"); else audio(); st.render(); musicFor(S()); return; }
     if (a === "timersopen") { st.timersOpen = !st.timersOpen; st.render(); return; }
     if (a === "cancel") { st.editing = null; st.render(); return; }
     if (a === "addmany") {
@@ -379,7 +611,7 @@ export function createGameAdmin({ api, joinHtml }) {
       audio(); await call({ action: "game_episode_new", ...timers() }); return;
     }
     if (a === "timers") { await call({ action: "game_episode_settings", ...timers() }); if (!st.error) st.timersOpen = false; st.render(); return; }
-    if (a === "close") { if (!confirm("Leave CardioCoin and go back to the lecture questions on every screen? The episode can be continued later.")) return; SOUND.heartbeat(false); await call({ action: "game_close" }); st.on = false; localStorage.setItem("cc-mode", "0"); st.render(); return; }
+    if (a === "close") { if (!confirm("Leave CardioCoin and go back to the lecture questions on every screen? The episode can be continued later.")) return; MUSIC.set("none"); await call({ action: "game_close" }); st.on = false; localStorage.setItem("cc-mode", "0"); st.render(); return; }
     if (a === "end") { if (!confirm("End this episode and show the results?" + (g && !["won", "lost", "walked", "ended"].includes(g.status) ? " The current competitor keeps what is banked." : ""))) return; await call({ action: "game_episode_end" }); return; }
     if (a === "screen-standings" || a === "screen-game") { await call({ action: "game_screen", screen: a.slice(7) }); return; }
     if (a === "contestant") { await call({ action: "game_contestant", guest_id: $("ccPlayer").value }); return; }
@@ -402,6 +634,11 @@ export function createGameAdmin({ api, joinHtml }) {
     } catch (err) { status.textContent = err.message; }
   }
   function onInput(e) {
+    const pi = e.target.dataset?.ccPlan;
+    if (pi !== undefined && st.planEdit) {
+      if (pi === "0") st.planEdit.speed = e.target.value; else st.planEdit.questions[Number(pi) - 1] = e.target.value;
+      st.render(); return;
+    }
     if (e.target.id !== "ccPaste") return;
     st.paste = e.target.value;
     const parsed = parseBank(st.paste), good = parsed.filter((p) => !p.problem).length;
@@ -418,7 +655,7 @@ export function createGameAdmin({ api, joinHtml }) {
 
   return {
     isOn: () => st.on,
-    toggle() { st.on = !st.on; localStorage.setItem("cc-mode", st.on ? "1" : "0"); if (st.on) void load(); else SOUND.heartbeat(false); st.render(); },
+    toggle() { st.on = !st.on; localStorage.setItem("cc-mode", st.on ? "1" : "0"); if (st.on) void load(); else MUSIC.set("none"); st.render(); },
     attach({ render, presenter }) { st.render = render; st.presenter = presenter; if (st.on) void load(); },
     onGame(state, now) {
       setNow(now);
@@ -447,16 +684,16 @@ export function createGameAdmin({ api, joinHtml }) {
       // Keep what the host is typing (edit form, paste box, timers, expert tip) when live updates arrive.
       const ctl = controlsHtml();
       const ctlSig = ctl.replace(/<span class="cc-clock[^"]*"( data-until="\d+")>[^<]*<\/span>/g, "<span$1></span>");
-      if (ctlSig === st.lastCtl && bank.querySelector(":scope > .cc-ctl")) { if (!presenter) SOUND.heartbeat(false); return true; }
+      if (ctlSig === st.lastCtl && bank.querySelector(":scope > .cc-ctl")) { musicFor(S()); return true; }
       st.lastCtl = ctlSig;
-      const saved = ["ccForm", "ccPaste", "ccTip", "ccSpeedS", "ccFanS", "ccVoteS"].map((id) => $(id)).filter(Boolean);
+      const saved = ["ccForm", "ccPaste", "ccTip", "ccSpeedS", "ccFanS", "ccVoteS", "ccPlanEp", "ccPlanSlot"].map((id) => $(id)).filter(Boolean);
       const focused = document.activeElement?.id;
       const scroll = bank.scrollTop;
       bank.innerHTML = ctl;
       saved.forEach((el) => { const fresh = $(el.id); if (fresh && fresh !== el) fresh.replaceWith(el); });
       bank.scrollTop = scroll;
       if (focused) $(focused)?.focus({ preventScroll: true });
-      if (!presenter) SOUND.heartbeat(false);
+      musicFor(S());
       return true;
     }
   };
@@ -512,7 +749,7 @@ export function createGameGuest({ api, host }) {
     if (["won", "lost", "walked"].includes(g.status)) return head + `<div class="cc-final">${COIN}<span>${esc(g.contestant?.name || "")} · ${resultTitle(g).toLowerCase()}</span><strong>${fmt(g.prize)}</strong><em>CardioCoins</em></div>${g.question && !isMe ? fanResult(g) + answersHtml(g, { mine: me.fan_answer }) : ""}${myLine()}`;
     // playing
     const h = g.help || {};
-    const q = `<p class="cc-kick">${starsHtml(g.question?.stars || starsFor(g.level))}</p><h2>${esc(g.question?.text)}</h2>`;
+    const q = `<h2>${esc(g.question?.text)}</h2>`;
     if (isMe) {
       if (g.answer_state === "open") {
         const helps = helpsHtml(g, { clickable: !(h.type && !h.done) });

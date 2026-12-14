@@ -298,3 +298,18 @@
 .cc-lv summary{cursor:pointer;padding:6px 0;font-weight:900;color:#8a5d08}
 .cc-editor .hlp-q.is-used{opacity:.55}
 .cc-podium .cc-step-1 em{color:#2a1600}.cc-podium .cc-step-1 span{color:#fff;text-shadow:0 1px 2px rgba(0,0,0,.35)}
+/* CardioCoin episode planner */
+.cc-plan{padding:12px;border:1px solid #e6cf8f;border-radius:14px;background:#fffbef}
+.cc-plan-ep{display:grid;gap:6px;padding:8px 0;border-top:1px dashed #e6cf8f}
+.cc-plan-ep>strong{color:#8a5d08}
+.cc-plan-item{display:grid;grid-template-columns:1fr auto auto auto;align-items:center;gap:8px;padding:6px 10px;border-radius:10px;background:#fff;border:1px solid #eadcae}
+.cc-plan-item.is-now{border-color:#2f9e5b;box-shadow:0 0 0 2px #2f9e5b33}
+.cc-plan-item.is-now b{color:#1f7a44}
+.cc-plan-item small{color:#7a6a45}
+.cc-plan-nums label{display:flex;align-items:center;gap:6px;font-weight:800}
+.cc-plan-nums input{width:70px;padding:6px;border:1px solid #d9bd6c;border-radius:8px;font:inherit}
+.cc-plan-row{display:grid;grid-template-columns:62px 1fr;gap:8px;align-items:start}
+.cc-plan-n{display:grid;justify-items:center;padding-top:8px;font-weight:900;color:#4c350b}
+.cc-plan-n em{font-style:normal;font-size:.68rem;font-weight:800;color:#8a5d08}
+.cc-plan-row select{font-size:.85rem}
+.cc-plan-row small{display:block;margin-top:2px;color:#1f7a44;font-size:.75rem}
