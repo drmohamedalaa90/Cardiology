@@ -4,6 +4,7 @@
 // count, then reveal results, the correct answer and the responder lists.
 // Participants: the question appears on their screen; they answer once.
 // Updates arrive over one WebSocket per page; if it drops, the page polls slowly until it reconnects.
+import { askConfirm } from "./acl-dialog.js?v=20261215k";
 const LETTERS = "ABCDEF";
 const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -457,7 +458,7 @@ function bindEvents() {
     try {
       if (t.dataset.op && p) {
         t.disabled = true;
-        if (t.dataset.op === "end" && !confirm("End this question and remove it from every screen? Its answers stay saved.")) { t.disabled = false; return; }
+        if (t.dataset.op === "end" && !await askConfirm("It is removed from every screen. Its answers stay saved.", { title: "End this question?", icon: "⏹", ok: "End question" })) { t.disabled = false; return; }
         if (t.dataset.op === "hide") await api("POST", { action: "control", id: p.id, op: "hide" });
         else await api("POST", { action: "control", id: p.id, op: t.dataset.op });
       } else if (t.dataset.timerOp && p) {
@@ -472,7 +473,7 @@ function bindEvents() {
       } else if (t.dataset.send || t.dataset.show) {
         t.disabled = true;
         const id = t.dataset.send || t.dataset.show;
-        if (p && p.id !== id && p.status === "open" && !confirm("Another question is still taking answers. Replace it on screen?")) { t.disabled = false; return; }
+        if (p && p.id !== id && p.status === "open" && !await askConfirm("Another question is still taking answers.", { title: "Replace it on screen?", icon: "🔁", ok: "Replace" })) { t.disabled = false; return; }
         await api("POST", { action: "send", id, reopen: !!t.dataset.send });
         await loadBank();
       } else if (t.dataset.edit) {
@@ -480,7 +481,7 @@ function bindEvents() {
         st.editing = { ...q, options: [...q.options], correct: [...q.correct] };
         render(); $("hlpQ")?.focus();
       } else if (t.dataset.delete) {
-        if (!confirm("Delete this unused question?")) return;
+        if (!await askConfirm("It has not been used yet and will be removed.", { title: "Delete this question?", icon: "🗑", ok: "Delete", danger: true })) return;
         await api("POST", { action: "delete", id: t.dataset.delete });
         await loadBank();
       } else if (t.id === "hlpNew") {
@@ -533,7 +534,7 @@ function bindEvents() {
     if (f.options.length < 2) { status.textContent = "Give at least two choices."; return; }
     if (f.keyLost) { status.textContent = "The choice you ticked as correct is empty."; return; }
     if (f.time_limit && (f.time_limit < 5 || f.time_limit > 3600)) { status.textContent = "Set the timer between 5 and 3600 seconds, or choose No timer."; return; }
-    if (andSend && st.poll && st.poll.id !== st.editing.id && st.poll.status === "open" && !confirm("Another question is still taking answers. Replace it on screen?")) return;
+    if (andSend && st.poll && st.poll.id !== st.editing.id && st.poll.status === "open" && !await askConfirm("Another question is still taking answers.", { title: "Replace it on screen?", icon: "🔁", ok: "Replace" })) return;
     status.textContent = "Saving…";
     [...e.target.querySelectorAll("button")].forEach((b) => (b.disabled = true));
     try {

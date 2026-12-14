@@ -3,7 +3,8 @@
 // and a star-rated question bank (questions 1-3 one star ... 13-15 five stars).
 // Admin: stage (projector), step-by-step controls and the question bank.
 // Guests: register, speed question, hot seat with helps, fan answers, friend answer.
-import { parsePastedQuestion } from "./acl-live-core.js?v=20261215j";
+import { parsePastedQuestion } from "./acl-live-core.js?v=20261215k";
+import { askConfirm, askText } from "./acl-dialog.js?v=20261215k";
 
 export const LADDER = [100, 200, 300, 500, 1000, 2000, 5000, 10000, 25000, 50000, 100000, 250000, 500000, 750000, 1000000];
 const CHECKPOINTS = [5, 10];
@@ -548,25 +549,25 @@ export function createGameAdmin({ api, joinHtml }) {
     const a = t.dataset.cc;
     if (t.dataset.ccStars !== undefined) { st.addStars = Number(t.dataset.ccStars); st.render(); return; }
     if (st.busy && !["cancel", "sound", "timersopen", "friendcancel"].includes(a)) return;
-    if (t.dataset.ccLock !== undefined) { if (confirm(`Final answer ${L[t.dataset.ccLock]}? Lock it for ${g?.contestant?.name || "the competitor"}.`)) await call({ action: "game_lock", selected: Number(t.dataset.ccLock) }); return; }
+    if (t.dataset.ccLock !== undefined) { const x = L[t.dataset.ccLock]; if (await askConfirm(`Lock answer ${x} for ${g?.contestant?.name || "the competitor"}?`, { title: `Final answer ${x}?`, icon: "🔒", ok: `Lock ${x}` })) await call({ action: "game_lock", selected: Number(t.dataset.ccLock) }); return; }
     if (t.dataset.help) {
       const h = t.dataset.help;
       if (h === "friend") { st.friendPick = true; st.render(); return; }
-      if (!confirm(`Use “${HELP_NAMES[h]}” for ${g?.contestant?.name || "the competitor"}?`)) return;
+      if (!await askConfirm(`Use it for ${g?.contestant?.name || "the competitor"}? Each help works once.`, { title: HELP_NAMES[h], icon: "🛟", ok: "Use it" })) return;
       audio(); await call({ action: "game_help", type: h });
-      if (h === "expert" && !st.error) { const tip = (prompt("The expert's tip (or leave empty and type it later):") || "").trim(); if (tip) await call({ action: "game_expert", tip }); }
+      if (h === "expert" && !st.error) { const tip = ((await askText("Type the tip to show on the screen, or skip and type it later in the panel.", { title: "The expert's tip", icon: "🩺", placeholder: "e.g. Think about the ECG criteria…", cancel: "Later" })) || "").trim(); if (tip) await call({ action: "game_expert", tip }); }
       return;
     }
     if (t.dataset.ccFriend) { st.friendPick = false; audio(); await call({ action: "game_help", type: "friend", friend_id: t.dataset.ccFriend }); return; }
     if (a === "friendcancel") { st.friendPick = false; st.render(); return; }
     if (t.dataset.ccEdit) { const q = st.data.questions.find((x) => x.id === t.dataset.ccEdit); st.editing = { ...q, options: [...q.options] }; st.render(); return; }
-    if (t.dataset.ccDel) { if (confirm("Delete this question from the bank?")) await call({ action: "game_q_delete", id: t.dataset.ccDel }); return; }
+    if (t.dataset.ccDel) { if (await askConfirm("It will be removed from the question bank.", { title: "Delete this question?", icon: "🗑", ok: "Delete", danger: true })) await call({ action: "game_q_delete", id: t.dataset.ccDel }); return; }
     if (t.dataset.ccResume) { await call({ action: "game_episode_resume", id: t.dataset.ccResume }); return; }
     const planArgs = (key) => { const [e, s] = key.split("-").map(Number); return [e, s]; };
     if (t.dataset.ccPlannew || t.dataset.ccPlanedit) { openPlan(...planArgs(t.dataset.ccPlannew || t.dataset.ccPlanedit)); st.render(); $("hlpBank")?.querySelector(".cc-plan")?.scrollIntoView({ block: "start" }); return; }
     if (t.dataset.ccPlandel) {
       const [e, s] = planArgs(t.dataset.ccPlandel);
-      if (confirm(`Remove the plan for Episode ${e} · Competitor ${s}? Its questions go back to the bank as spares.`)) await call({ action: "game_plan_delete", episode_number: e, slot: s });
+      if (await askConfirm("Its questions go back to the bank as spares.", { title: `Remove Episode ${e} · Competitor ${s}?`, icon: "📋", ok: "Remove", danger: true })) await call({ action: "game_plan_delete", episode_number: e, slot: s });
       return;
     }
     if (a === "plancancel") { st.planEdit = null; st.render(); return; }
@@ -589,7 +590,7 @@ export function createGameAdmin({ api, joinHtml }) {
       const epNo = pe.isNew ? Number($("ccPlanEp")?.value) : pe.episode, slot = pe.isNew ? Number($("ccPlanSlot")?.value) : pe.slot;
       if (!(Number.isInteger(epNo) && epNo >= 1 && epNo <= 99 && Number.isInteger(slot) && slot >= 1 && slot <= 30)) { st.error = "Choose an episode (1–99) and a competitor number (1–30)."; st.render(); return; }
       const exists = (st.data?.plans || []).some((p) => p.episode_number === epNo && p.slot === slot);
-      if (pe.isNew && exists && !confirm(`Episode ${epNo} · Competitor ${slot} already has a plan. Replace it?`)) return;
+      if (pe.isNew && exists && !await askConfirm("This competitor already has a plan. The new choices will replace it.", { title: `Replace Episode ${epNo} · Competitor ${slot}?`, icon: "📋", ok: "Replace" })) return;
       await call({ action: "game_plan_save", episode_number: epNo, slot, speed_question_id: pe.speed || null, questions: pe.questions.map((x) => x || null) });
       if (!st.error) st.planEdit = null;
       st.render(); return;
@@ -611,12 +612,12 @@ export function createGameAdmin({ api, joinHtml }) {
       audio(); await call({ action: "game_episode_new", ...timers() }); return;
     }
     if (a === "timers") { await call({ action: "game_episode_settings", ...timers() }); if (!st.error) st.timersOpen = false; st.render(); return; }
-    if (a === "close") { if (!confirm("Leave CardioCoin and go back to the lecture questions on every screen? The episode can be continued later.")) return; MUSIC.set("none"); await call({ action: "game_close" }); st.on = false; localStorage.setItem("cc-mode", "0"); st.render(); return; }
-    if (a === "end") { if (!confirm("End this episode and show the results?" + (g && !["won", "lost", "walked", "ended"].includes(g.status) ? " The current competitor keeps what is banked." : ""))) return; await call({ action: "game_episode_end" }); return; }
+    if (a === "close") { if (!await askConfirm("Every screen goes back to the lecture questions. You can continue the episode later.", { title: "Leave CardioCoin?", icon: "↩", ok: "Leave" })) return; MUSIC.set("none"); await call({ action: "game_close" }); st.on = false; localStorage.setItem("cc-mode", "0"); st.render(); return; }
+    if (a === "end") { if (!await askConfirm("The results go up on the screen." + (g && !["won", "lost", "walked", "ended"].includes(g.status) ? " The current competitor keeps what is banked." : ""), { title: "End this episode?", icon: "🏁", ok: "End and show results" })) return; await call({ action: "game_episode_end" }); return; }
     if (a === "screen-standings" || a === "screen-game") { await call({ action: "game_screen", screen: a.slice(7) }); return; }
     if (a === "contestant") { await call({ action: "game_contestant", guest_id: $("ccPlayer").value }); return; }
     if (a === "expert") { const tip = $("ccTip").value.trim(); if (!tip) return; await call({ action: "game_expert", tip }); return; }
-    if (a === "expertprompt") { const tip = (prompt("The expert's tip:") || "").trim(); if (tip) await call({ action: "game_expert", tip }); return; }
+    if (a === "expertprompt") { const tip = ((await askText("Type the tip to show on the screen.", { title: "The expert's tip", icon: "🩺", placeholder: "e.g. Think about the ECG criteria…" })) || "").trim(); if (tip) await call({ action: "game_expert", tip }); return; }
     const map = { speed: "game_speed_start", speedclose: "game_speed_close", next: "game_next", reveal: "game_reveal", audienceclose: "game_audience_close", helpclear: "game_help_clear" };
     if (map[a]) { audio(); await call({ action: map[a] }); }
   }
@@ -791,14 +792,14 @@ export function createGameGuest({ api, host }) {
     if (t.dataset.friend) { st.friendPicking = false; return send({ action: "game_help", type: "friend", friend_id: t.dataset.friend }); }
     if (t.dataset.help) {
       if (t.dataset.help === "friend") { st.friendPicking = true; paint(); return; }
-      if (!confirm(`Use “${HELP_NAMES[t.dataset.help]}”? Each help works once.`)) return;
+      if (!await askConfirm("Each help works once.", { title: `Use “${HELP_NAMES[t.dataset.help]}”?`, icon: "🛟", ok: "Use it" })) return;
       return send({ action: "game_help", type: t.dataset.help });
     }
     const a = t.dataset.g;
     if (a === "register") return send({ action: "game_register" });
     if (a === "nofriend") { st.friendPicking = false; paint(); return; }
-    if (a === "lock" && st.pick !== null) { if (!confirm(`Final answer ${L[st.pick]}?`)) return; return send({ action: "game_lock", selected: st.pick }); }
-    if (a === "walk") { if (!confirm(`Stop now and keep ${fmt(g.banked)} CardioCoins?`)) return; return send({ action: "game_walk" }); }
+    if (a === "lock" && st.pick !== null) { const pick = st.pick; if (!await askConfirm("Once locked, it cannot be changed.", { title: `Final answer ${L[pick]}?`, icon: "🔒", ok: `Lock ${L[pick]}` })) return; return send({ action: "game_lock", selected: pick }); }
+    if (a === "walk") { if (!await askConfirm(`You leave with ${fmt(g.banked)} CardioCoins.`, { title: "Stop and take the coins?", icon: "💰", ok: "Take the coins" })) return; return send({ action: "game_walk" }); }
     if (a === "friendsend" && st.pick !== null) { st.friendSent[g.question.id] = true; return send({ action: "game_friend", selected: st.pick, note: document.getElementById("ccNote")?.value || "" }); }
   });
   return {

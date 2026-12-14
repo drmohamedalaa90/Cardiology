@@ -1,7 +1,8 @@
 // Admin page for public live events: create an event, share its link/QR, run its questions.
 import { supabaseClient } from "./supabase-client.js";
-import { startLive } from "./acl-live-core.js?v=20261215j";
-import { createGameAdmin } from "./acl-live-game.js?v=20261215j";
+import { askText, showNotice } from "./acl-dialog.js?v=20261215k";
+import { startLive } from "./acl-live-core.js?v=20261215k";
+import { createGameAdmin } from "./acl-live-game.js?v=20261215k";
 
 const API = "https://acl-neon-api.drmohamedalaa90.workers.dev";
 const PUBLIC_BASE = new URL("live.html", location.href).href.split("?")[0];
@@ -78,12 +79,12 @@ async function showList() {
     } catch (ex) { err.textContent = ex.message; button.disabled = false; }
   });
   main.querySelectorAll("[data-copy]").forEach((b) => b.addEventListener("click", async () => {
-    try { await navigator.clipboard.writeText(b.dataset.copy); b.textContent = "Copied ✓"; } catch { prompt("Copy this link:", b.dataset.copy); }
+    try { await navigator.clipboard.writeText(b.dataset.copy); b.textContent = "Copied ✓"; } catch { await askText("Copy this link:", { title: "Event link", icon: "🔗", value: b.dataset.copy, ok: "Done", cancel: "" }); }
   }));
   main.querySelectorAll("[data-toggle]").forEach((b) => b.addEventListener("click", async () => {
     b.disabled = true;
     try { await call("POST", { action: "update_event", event_id: b.dataset.toggle, is_open: b.dataset.open !== "1" }); await showList(); }
-    catch (ex) { alert(ex.message); b.disabled = false; }
+    catch (ex) { await showNotice(ex.message, { title: "Could not update the event", icon: "⚠" }); b.disabled = false; }
   }));
 }
 
