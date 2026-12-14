@@ -35,13 +35,17 @@ export function publicPoll(p) {
     responders: Number(p.responders || 0),
     counts: p.reveal !== "none" ? p.counts : null,
     correct: p.reveal === "answer" ? correct : null,
-    has_correct: correct.length > 0
+    has_correct: correct.length > 0,
+    time_limit: p.time_limit_s || null,
+    // Countdown end (ms since epoch) while answers are open; "now" lets screens correct their clock.
+    closes_at: p.status === "open" && p.closes_at ? new Date(p.closes_at).getTime() : null,
+    now: Date.now()
   };
 }
 
 async function currentPoll(sql, moduleId) {
   const [p] = await sql`
-    SELECT p.id, p.session_number, p.question, p.options, p.correct, p.image_url, p.status, p.reveal, p.display,
+    SELECT p.id, p.session_number, p.question, p.options, p.correct, p.image_url, p.status, p.reveal, p.display, p.time_limit_s, p.closes_at,
       (SELECT count(*)::int FROM public.hall_poll_responses r WHERE r.poll_id = p.id) AS responders,
       (SELECT coalesce(jsonb_agg(x.c ORDER BY x.i), '[]'::jsonb) FROM (
          SELECT g.i, (SELECT count(*)::int FROM public.hall_poll_responses r WHERE r.poll_id = p.id AND r.selected = g.i) AS c
@@ -141,7 +145,7 @@ export async function livePollCore({ request, url, sql, env, origin, reply, body
       if (!admin) return adminOnly();
       const sessionList = await sessions();
       const polls = await sql`
-        SELECT p.id, p.session_number, p.question, p.options, p.correct, p.image_url, p.status, p.reveal, p.is_current, p.display_order,
+        SELECT p.id, p.session_number, p.question, p.options, p.correct, p.image_url, p.status, p.reveal, p.is_current, p.display_order, p.time_limit_s,
           (SELECT count(*)::int FROM public.hall_poll_responses r WHERE r.poll_id = p.id) AS responders,
           (SELECT count(*)::int FROM public.hall_poll_responses r WHERE r.poll_id = p.id AND r.is_correct) AS correct_count
         FROM public.hall_polls p WHERE p.module_id = ${moduleId}
@@ -170,6 +174,8 @@ export async function livePollCore({ request, url, sql, env, origin, reply, body
     const poll = await pollOfCourse(body.poll_id);
     if (!poll || !poll.is_current) return reply({ error: "question_not_live", message: "This question is no longer on screen." }, 409, origin);
     if (poll.status !== "open") return reply({ error: "answers_closed", message: "Answers are closed for this question." }, 409, origin);
+    // One second of grace for answers sent as the countdown reaches zero.
+    if (poll.closes_at && new Date(poll.closes_at).getTime() + 1000 < Date.now()) return reply({ error: "answers_closed", message: "Time is up for this question." }, 409, origin);
     const selected = Number(body.selected);
     if (!Number.isInteger(selected) || selected < 0 || selected >= poll.options.length) return reply({ error: "invalid_choice" }, 400, origin);
     const correct = Array.isArray(poll.correct) ? poll.correct.map(Number) : [];
@@ -196,6 +202,9 @@ export async function livePollCore({ request, url, sql, env, origin, reply, body
     const sessionNumber = Number(body.session_number);
     const correct = Array.isArray(body.correct) ? [...new Set(body.correct.map(Number))].filter((i) => Number.isInteger(i) && i >= 0 && i < options.length).slice(0, 1) : [];
     const imageUrl = body.image_url ? String(body.image_url) : null;
+    const limitRaw = Number(body.time_limit || 0);
+    if (!Number.isFinite(limitRaw) || limitRaw < 0 || limitRaw > 3600 || (limitRaw > 0 && limitRaw < 5)) return reply({ error: "invalid_timer", message: "Set the timer between 5 seconds and 60 minutes, or leave it empty." }, 400, origin);
+    const timeLimit = limitRaw ? Math.round(limitRaw) : null;
     if (!question) return reply({ error: "question_required", message: "Write the question first." }, 400, origin);
     if (options.length < 2 || options.length > 6) return reply({ error: "choices_required", message: "Give between 2 and 6 choices." }, 400, origin);
     if (!Number.isInteger(sessionNumber) || sessionNumber < 1 || sessionNumber > 50) return reply({ error: "session_required", message: "Choose a session." }, 400, origin);
@@ -209,15 +218,15 @@ export async function livePollCore({ request, url, sql, env, origin, reply, body
         return reply({ error: "choices_locked", message: "Members already answered this question, so the number of choices cannot change." }, 409, origin);
       [saved] = await sql`
         UPDATE public.hall_polls SET session_number = ${sessionNumber}, question = ${question}, options = ${sql.json(options)},
-          correct = ${sql.json(correct)}, image_url = ${imageUrl}, updated_at = now()
+          correct = ${sql.json(correct)}, image_url = ${imageUrl}, time_limit_s = ${timeLimit}, updated_at = now()
         WHERE id = ${existing.id} RETURNING id, is_current`;
       // Re-mark existing answers if the admin corrected the answer key.
       await sql`UPDATE public.hall_poll_responses SET is_correct = CASE WHEN ${correct.length} = 0 THEN NULL ELSE ${sql.json(correct)}::jsonb @> to_jsonb(selected) END WHERE poll_id = ${saved.id}`;
       if (saved.is_current) await broadcast(env, moduleId, await currentPoll(sql, moduleId));
     } else {
       [saved] = await sql`
-        INSERT INTO public.hall_polls (module_id, session_number, question, options, correct, image_url, display_order, created_by)
-        VALUES (${moduleId}, ${sessionNumber}, ${question}, ${sql.json(options)}, ${sql.json(correct)}, ${imageUrl},
+        INSERT INTO public.hall_polls (module_id, session_number, question, options, correct, image_url, time_limit_s, display_order, created_by)
+        VALUES (${moduleId}, ${sessionNumber}, ${question}, ${sql.json(options)}, ${sql.json(correct)}, ${imageUrl}, ${timeLimit},
           (SELECT coalesce(max(display_order), 0) + 1 FROM public.hall_polls WHERE module_id = ${moduleId} AND session_number = ${sessionNumber}), ${userId})
         RETURNING id`;
     }
@@ -244,6 +253,7 @@ export async function livePollCore({ request, url, sql, env, origin, reply, body
                WHERE module_id = ${moduleId} AND is_current AND id <> ${poll.id}`;
       await tx`UPDATE public.hall_polls SET is_current = true, display = 'none', updated_at = now(),
                  status = ${reopen ? "open" : "closed"}, reveal = ${reopen ? "none" : "results"},
+                 closes_at = CASE WHEN ${reopen} AND time_limit_s IS NOT NULL THEN now() + make_interval(secs => time_limit_s) ELSE NULL END,
                  opened_at = CASE WHEN EXISTS (SELECT 1 FROM public.hall_poll_responses r WHERE r.poll_id = ${poll.id})
                                   THEN coalesce(opened_at, now()) ELSE now() END
                WHERE id = ${poll.id}`;
@@ -257,12 +267,22 @@ export async function livePollCore({ request, url, sql, env, origin, reply, body
     if (!poll || !poll.is_current) return reply({ error: "question_not_live", message: "This question is no longer on screen." }, 409, origin);
     const op = String(body.op || "");
     const hasCorrect = Array.isArray(poll.correct) && poll.correct.length > 0;
-    if (op === "close") await sql`UPDATE public.hall_polls SET status = 'closed', updated_at = now() WHERE id = ${poll.id}`;
-    else if (op === "open") await sql`UPDATE public.hall_polls SET status = 'open', reveal = 'none', updated_at = now() WHERE id = ${poll.id}`;
-    else if (op === "results") await sql`UPDATE public.hall_polls SET status = 'closed', reveal = 'results', updated_at = now() WHERE id = ${poll.id}`;
+    if (op === "close") await sql`UPDATE public.hall_polls SET status = 'closed', closes_at = NULL, updated_at = now() WHERE id = ${poll.id}`;
+    // Reopening restarts the question's own countdown, if it has one.
+    else if (op === "open") await sql`UPDATE public.hall_polls SET status = 'open', reveal = 'none', updated_at = now(),
+        closes_at = CASE WHEN time_limit_s IS NOT NULL THEN now() + make_interval(secs => time_limit_s) ELSE NULL END WHERE id = ${poll.id}`;
+    else if (op === "timer") {
+      // Start, change or stop the countdown while answers are open (seconds = 0 stops it).
+      if (poll.status !== "open") return reply({ error: "answers_closed", message: "Reopen answers first." }, 409, origin);
+      const secs = Number(body.seconds);
+      if (!Number.isInteger(secs) || secs < 0 || secs > 3600) return reply({ error: "invalid_timer" }, 400, origin);
+      if (body.add) await sql`UPDATE public.hall_polls SET closes_at = greatest(coalesce(closes_at, now()), now()) + make_interval(secs => ${secs}), updated_at = now() WHERE id = ${poll.id}`;
+      else await sql`UPDATE public.hall_polls SET closes_at = CASE WHEN ${secs} > 0 THEN now() + make_interval(secs => ${secs}) ELSE NULL END, updated_at = now() WHERE id = ${poll.id}`;
+    }
+    else if (op === "results") await sql`UPDATE public.hall_polls SET status = 'closed', closes_at = NULL, reveal = 'results', updated_at = now() WHERE id = ${poll.id}`;
     else if (op === "answer") {
       if (!hasCorrect) return reply({ error: "no_correct_answer", message: "This question has no correct answer set. Edit it to mark one." }, 400, origin);
-      await sql`UPDATE public.hall_polls SET status = 'closed', reveal = 'answer', updated_at = now() WHERE id = ${poll.id}`;
+      await sql`UPDATE public.hall_polls SET status = 'closed', closes_at = NULL, reveal = 'answer', updated_at = now() WHERE id = ${poll.id}`;
     } else if (op === "hide") await sql`UPDATE public.hall_polls SET reveal = 'none', updated_at = now() WHERE id = ${poll.id}`;
     else if (op === "display") {
       const display = String(body.display || "none");
@@ -270,7 +290,7 @@ export async function livePollCore({ request, url, sql, env, origin, reply, body
       if (display === "correct" && !hasCorrect) return reply({ error: "no_correct_answer", message: "This question has no correct answer set." }, 400, origin);
       await sql`UPDATE public.hall_polls SET display = ${display}, updated_at = now() WHERE id = ${poll.id}`;
     } else if (op === "end") {
-      await sql`UPDATE public.hall_polls SET is_current = false, display = 'none', status = 'closed', updated_at = now() WHERE id = ${poll.id}`;
+      await sql`UPDATE public.hall_polls SET is_current = false, display = 'none', status = 'closed', closes_at = NULL, updated_at = now() WHERE id = ${poll.id}`;
       await broadcast(env, moduleId, null);
       return reply({ ok: true }, 200, origin);
     } else return reply({ error: "invalid_operation" }, 400, origin);
@@ -280,6 +300,9 @@ export async function livePollCore({ request, url, sql, env, origin, reply, body
 
   return reply({ error: "unsupported_action" }, 400, origin);
 }
+
+// The stored state may be old: give screens the current server time for their countdown.
+const stamp = (state) => (state?.poll ? { ...state, poll: { ...state.poll, now: Date.now() } } : state);
 
 // One instance per course. It holds the open sockets (hibernating while idle) and the last state.
 export class HallLive extends DurableObject {
@@ -298,7 +321,7 @@ export class HallLive extends DurableObject {
       const [client, server] = Object.values(pair);
       this.ctx.acceptWebSocket(server);
       const last = await this.ctx.storage.get("last");
-      server.send(JSON.stringify(last || { kind: "state", poll: null }));
+      server.send(JSON.stringify(stamp(last || { kind: "state", poll: null })));
       return new Response(null, { status: 101, webSocket: client });
     }
     if (request.method === "POST" && url.pathname === "/broadcast") {
@@ -326,7 +349,7 @@ export class HallLive extends DurableObject {
   }
 
   send(state) {
-    const text = JSON.stringify(state);
+    const text = JSON.stringify(stamp(state));
     for (const ws of this.ctx.getWebSockets()) {
       try {
         ws.send(text);
