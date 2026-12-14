@@ -10,7 +10,7 @@ const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const seconds = (ms) => (Number(ms) / 1000).toFixed(1) + " s";
 
 /* cfg: { api(method, body, query), key, admin, mode: "overlay" | "page", memberHost,
-          waitingHtml(), idleHtml(presenter), mediaToken(), sessionWord, onConsoleClose(), mountAdminEntry(open) } */
+          waitingHtml(), idleHtml(presenter), joinHtml(presenter) (small join QR beside a live question), mediaToken(), sessionWord, onConsoleClose(), mountAdminEntry(open) } */
 let cfg = null, liveReady = false;
 const api = (...args) => cfg.api(...args);
 const st = {
@@ -223,7 +223,7 @@ function renderConsole() {
     const timerButtons = p.status !== "open" ? "" : running
       ? `<button data-timer-op="add" class="ghost">⏱ +15 s</button><button data-timer-op="stop" class="ghost">⏹ Stop timer</button>`
       : `<button data-timer-op="start" class="ghost">⏱ Start ${p.time_limit || 30} s timer</button>`;
-    live.innerHTML = `${privateNote}<div class="hlp-live-head"><span class="hlp-kicker">${p.status === "open" ? '<i class="hlp-dot"></i> ANSWERS OPEN' : "ANSWERS CLOSED"} · ${cfg.sessionWord} ${p.session_number}</span>${timerHtml(p)}<div class="hlp-count" aria-live="polite"><strong>${p.responders}</strong><span>responded</span></div></div>
+    live.innerHTML = `${privateNote}<div class="hlp-live-head"><span class="hlp-kicker">${p.status === "open" ? '<i class="hlp-dot"></i> ANSWERS OPEN' : "ANSWERS CLOSED"} · ${cfg.sessionWord} ${p.session_number}</span>${cfg.joinHtml ? cfg.joinHtml(st.presenter) : ""}${timerHtml(p)}<div class="hlp-count" aria-live="polite"><strong>${p.responders}</strong><span>responded</span></div></div>
       <h2 class="hlp-question">${esc(p.question)}</h2>${image(p)}<div class="hlp-live-body">${bars(p, { showKeyHint: !st.presenter })}${listHtml}</div>
       <div class="hlp-controls">
         ${p.status === "open" ? `<button data-op="close">⏸ Stop answers</button>` : `<button data-op="open" class="ghost">▶ Reopen answers</button>`}

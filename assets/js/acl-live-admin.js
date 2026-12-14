@@ -1,6 +1,6 @@
 // Admin page for public live events: create an event, share its link/QR, run its questions.
 import { supabaseClient } from "./supabase-client.js";
-import { startLive } from "./acl-live-core.js?v=20261215b";
+import { startLive } from "./acl-live-core.js?v=20261215c";
 
 const API = "https://acl-neon-api.drmohamedalaa90.workers.dev";
 const PUBLIC_BASE = new URL("live.html", location.href).href.split("?")[0];
@@ -104,10 +104,19 @@ function idleHtml(presenter) {
     <p class="lp-joined"><b>${guests}</b> joined</p>${presenter ? "" : `<p class="lp-muted">${eventInfo.is_open ? "" : "Joining is closed. "}Choose a part above, prepare questions on the right, then press <b>Send</b>.</p>`}</div></div>`;
 }
 
+// Small QR + code beside every live question, so late arrivals can still join.
+let joinCache = { code: "", svg: "" };
+function joinHtml() {
+  if (!eventInfo || !eventInfo.is_open) return "";
+  const link = joinLink(eventInfo.code);
+  if (joinCache.code !== eventInfo.code) joinCache = { code: eventInfo.code, svg: qrSvg(link) };
+  return `<div class="lp-join-mini"><div class="lp-join-mini-qr">${joinCache.svg}</div><div class="lp-join-mini-text"><span>📱 SCAN TO JOIN</span><b>${esc(eventInfo.code)}</b><small>${esc(link.replace(/^https?:\/\//, ""))}</small></div></div>`;
+}
+
 async function runEvent() {
   try {
     const live = await startLive({
-      api: eventApi, key: "event-" + eventParam, sessionWord: "PART", idleHtml,
+      api: eventApi, key: "event-" + eventParam, sessionWord: "PART", idleHtml, joinHtml,
       mediaToken: async () => (await tokens())[0] || "",
       onConsoleClose: () => { location.href = "live-admin.html"; },
       headerLinks: '<a class="hlp-head-link" href="live-admin.html">All events</a>'

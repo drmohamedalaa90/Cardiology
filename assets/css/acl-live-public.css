@@ -66,3 +66,19 @@
 .lp-join-panel.is-big .lp-joined{color:#fff;font-size:1.4rem}
 .lp-join-panel.is-big .lp-joined b{font-size:2.6rem}
 @media(max-width:600px){.lp-inline{grid-template-columns:1fr}.lp-qr{width:160px}.lp-code{font-size:2rem}}
+
+/* Join QR beside every live question (console and projector) */
+.hlp-live-head .lp-join-mini{margin-left:auto}
+.hlp-live-head .lp-join-mini+.hlp-timer{margin-left:0}
+.lp-join-mini{display:flex;align-items:center;gap:12px;padding:6px 14px 6px 6px;border-radius:16px;background:#fff;border:2px solid #d7ac36;box-shadow:0 6px 18px rgba(8,47,87,.12);color:#061f3b}
+.lp-join-mini-qr{width:84px;flex:none}
+.lp-join-mini-qr svg{display:block;width:100%;height:auto}
+.lp-join-mini-text{display:grid;gap:2px;line-height:1.1}
+.lp-join-mini-text span{color:#8a5d08;font-size:.66rem;font-weight:950;letter-spacing:.12em}
+.lp-join-mini-text b{font-size:1.6rem;letter-spacing:.16em}
+.lp-join-mini-text small{max-width:190px;color:#4c350b;font-size:.68rem;word-break:break-all}
+.hlp-console.is-presenter .lp-join-mini{padding:8px 18px 8px 8px}
+.hlp-console.is-presenter .lp-join-mini-qr{width:min(15vh,130px)}
+.hlp-console.is-presenter .lp-join-mini-text b{font-size:clamp(1.6rem,2.6vw,2.4rem)}
+.hlp-console.is-presenter .lp-join-mini-text small{max-width:240px;font-size:.8rem}
+@media(max-width:600px){.lp-join-mini-qr{width:64px}.lp-join-mini-text b{font-size:1.2rem}.lp-join-mini-text small{display:none}}
