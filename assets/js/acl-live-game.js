@@ -3,8 +3,8 @@
 // and a star-rated question bank (questions 1-3 one star ... 13-15 five stars).
 // Admin: stage (projector), step-by-step controls and the question bank.
 // Guests: register, speed question, hot seat with helps, fan answers, friend answer.
-import { parsePastedQuestion } from "./acl-live-core.js?v=20261215o";
-import { askConfirm, askText } from "./acl-dialog.js?v=20261215o";
+import { parsePastedQuestion } from "./acl-live-core.js?v=20261215p";
+import { askConfirm, askText } from "./acl-dialog.js?v=20261215p";
 
 export const LADDER = [100, 200, 300, 500, 1000, 2000, 5000, 10000, 25000, 50000, 100000, 250000, 500000, 750000, 1000000];
 const CHECKPOINTS = [5, 10];
@@ -587,6 +587,9 @@ export function createGameAdmin({ api, joinHtml }) {
       if (!g || ["won", "lost", "walked", "ended"].includes(g.status)) {
         step = (g && g.contestant ? `<p>${esc(g.contestant.name)} ${g.status === "won" ? "won" : g.status === "walked" ? "walked away with" : "leaves with"} <b>${fmt(g.prize)}</b> CardioCoins.</p>` : `<p><b>${players.length}</b> registered.</p>`) +
           `<button type="button" class="primary" data-cc="speed">⚡ Next competitor: speed question</button>${pickPlayer("Or choose the competitor")}` +
+          `<p class="cc-note"><button type="button" class="cc-link" data-cc="playersopen">${st.playersOpen ? "▾ Hide registered players" : `▸ Manage registered players (${players.length})`}</button></p>` +
+          (st.playersOpen ? `<div class="cc-form cc-players"><div class="cc-player-list">${players.map((p) => `<span>${esc(p.name)}<button type="button" data-cc-unreg="${p.id}" title="Remove ${esc(p.name)}" aria-label="Remove ${esc(p.name)}">×</button></span>`).join("") || "<em>Nobody has registered yet.</em>"}</div>
+            ${players.length ? `<button type="button" class="danger" data-cc="playersclear">🗑 Clear the whole list</button>` : ""}<p class="cc-note">Removed people can register again from their phone. Results already played stay.</p></div>` : "") +
           (ep.standings?.length ? `<button type="button" class="ghost" data-cc="end">🏁 End episode and show results</button>` : "");
       } else if (g.status === "qualifier") {
         step = `<p>${g.answered || 0} answered · key <b>${L[d.key] ?? "?"}</b> ${clockHtml(g.closes_at)}</p><p class="cc-note">Stops by itself when the time is up.</p><button type="button" class="primary" data-cc="speedclose">Stop now and pick the fastest</button>`;
@@ -784,6 +787,11 @@ export function createGameAdmin({ api, joinHtml }) {
       if (!st.error) st.planEdit = null;
       st.render(); return;
     }
+    if (t.dataset.ccUnreg) {
+      const p = (S()?.episode?.players || []).find((x) => x.id === t.dataset.ccUnreg);
+      if (!p || !await askConfirm("They can register again from their phone.", { title: `Remove ${p.name}?`, icon: "👤", ok: "Remove", danger: true })) return;
+      await call({ action: "game_player_remove", episode_number: S()?.episode?.number, guest_id: p.id }); return;
+    }
     if (!a) return;
     const timers = () => ({ speed_s: Number($("ccSpeedS")?.value), fan_s: Number($("ccFanS")?.value), vote_s: Number($("ccVoteS")?.value) });
     if (a === "sound") { muted = !muted; localStorage.setItem("cc-muted", muted ? "1" : "0"); if (muted) MUSIC.set("none"); else audio(); st.render(); musicFor(S()); return; }
@@ -804,6 +812,12 @@ export function createGameAdmin({ api, joinHtml }) {
     }
     if (a === "timers") { await call({ action: "game_episode_settings", ...timers() }); if (!st.error) st.timersOpen = false; st.render(); return; }
     if (a === "close") { if (!await askConfirm("Every screen goes back to the lecture questions. You can continue the episode later.", { title: "Leave CardioCoin?", icon: "↩", ok: "Leave" })) return; MUSIC.set("none"); await call({ action: "game_close" }); st.on = false; localStorage.setItem("cc-mode", "0"); st.render(); return; }
+    if (a === "playersopen") { st.playersOpen = !st.playersOpen; st.render(); return; }
+    if (a === "playersclear") {
+      const ep = S()?.episode; const n = (ep?.players || []).length;
+      if (!ep || !await askConfirm(`${n === 1 ? "The 1 registered player" : `All ${n} registered players`} of Episode ${ep.number} ${n === 1 ? "is" : "are"} removed. Everyone who wants to play registers again from their phone. Results already played stay.`, { title: "Clear the registration list?", icon: "🗑", ok: "Clear the list", danger: true })) return;
+      await call({ action: "game_players_clear", episode_number: ep.number }); return;
+    }
     if (a === "reset") {
       const ep = S()?.episode;
       if (!ep) return;
@@ -1046,7 +1060,10 @@ export function createGameGuest({ api, host }) {
       // My own status (registered, speed answer, points, rank) changes at these moments: re-read it, spread over 1.5 s.
       const changed = !prev || prev.episode?.id !== state?.episode?.id || p?.id !== g?.id || p?.status !== g?.status ||
         (p?.answer_state !== g?.answer_state && ["correct", "wrong"].includes(g?.answer_state)) || prev.episode?.screen !== state?.episode?.screen;
-      if (state && changed) setTimeout(load, Math.random() * 1500);
+      // Removed from the list by the host: re-read my status so the Register button comes back.
+      const dropped = st.me?.registered && state?.episode && !(state.episode.players || []).some((p) => p.id === st.me.id);
+      if (dropped) st.me = { ...st.me, registered: false };
+      if (state && (changed || dropped)) setTimeout(load, Math.random() * 1500);
       paint(); st.render();
     },
     refresh: load,

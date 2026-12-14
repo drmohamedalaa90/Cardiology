@@ -473,6 +473,18 @@ export async function gameAdmin({ sql, env, origin, reply, body, event, method }
         await tx`UPDATE public.live_game_episodes SET status = 'open', screen = 'game', ended_at = NULL WHERE id = ${ep.id}`;
       });
       g = null;
+    } else if (action === "game_players_clear" || action === "game_player_remove") {
+      // Remove registrations (e.g. rehearsal names before the real show). Not while a competitor is playing.
+      // Only the sign-up for this episode is removed: the attendee can register again from their phone.
+      if (Number(body.episode_number) !== ep.number) return fail("wrong_episode", "The episode on screen has changed. Reload and try again.");
+      if (g && !DONE.includes(g.status)) return fail("game_running", "Finish the current competitor (or reset the episode) first.");
+      if (action === "game_players_clear") {
+        await sql`DELETE FROM public.live_episode_players WHERE episode_id = ${ep.id}`;
+      } else {
+        const id = String(body.guest_id || "");
+        if (!UUID_RE.test(id)) return fail("invalid_player", "Unknown player.", 400);
+        await sql`DELETE FROM public.live_episode_players WHERE episode_id = ${ep.id} AND guest_id = ${id}`;
+      }
     } else if (action === "game_episode_end") {
       if (g && !DONE.includes(g.status)) {
         // A competitor still playing keeps what is already banked.
