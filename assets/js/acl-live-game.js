@@ -3,8 +3,8 @@
 // and a star-rated question bank (questions 1-3 one star ... 13-15 five stars).
 // Admin: stage (projector), step-by-step controls and the question bank.
 // Guests: register, speed question, hot seat with helps, fan answers, friend answer.
-import { parsePastedQuestion } from "./acl-live-core.js?v=20261215m";
-import { askConfirm, askText } from "./acl-dialog.js?v=20261215m";
+import { parsePastedQuestion } from "./acl-live-core.js?v=20261215n";
+import { askConfirm, askText } from "./acl-dialog.js?v=20261215n";
 
 export const LADDER = [100, 200, 300, 500, 1000, 2000, 5000, 10000, 25000, 50000, 100000, 250000, 500000, 750000, 1000000];
 const CHECKPOINTS = [5, 10];
@@ -68,6 +68,36 @@ const SOUND = {
     [587.3, 740, 880, 1174.7].forEach((f, i) => note(f, t0 + 2.55 + i * 0.09, 1.9, { type: "triangle", vol: 0.05 }));
     timpani(t0 + 2.5, 0.5);
   },
+  // Welcome a competitor: drum roll, a rising brass call, then a big bright chord with shimmer (about 7 s).
+  welcome() {
+    const a = audio(); if (!a || muted) return;
+    const t0 = a.currentTime + 0.05;
+    timpani(t0, 1.6);
+    [[146.8, 1.7], [196, 2.05], [246.9, 2.4], [293.7, 2.75], [392, 3.1]].forEach(([f, at]) => brass(f, t0 + at, 0.42, 0.06));
+    [196, 246.9, 293.7, 392, 493.9, 587.3].forEach((f) => brass(f, t0 + 3.6, 3.2, 0.045));
+    [784, 987.8, 1174.7, 1568].forEach((f, i) => note(f, t0 + 3.6 + i * 0.12, 2.6, { type: "triangle", vol: 0.04 }));
+    timpani(t0 + 3.5, 0.45);
+  },
+  // Ask a friend: a phone ringing (two rings), stops by itself.
+  ring() {
+    const a = audio(); if (!a || muted) return;
+    const t0 = a.currentTime + 0.05;
+    for (const start of [0, 1.3]) for (let k = 0; k < 16; k++) {
+      const t = t0 + start + k * 0.05;
+      note(k % 2 ? 1300 : 1600, t, 0.045, { type: "square", vol: 0.035 });
+    }
+  },
+  // Ask the expert: the message whooshes out.
+  sent() {
+    const a = audio(); if (!a || muted) return;
+    const t = a.currentTime + 0.03, s = a.createBufferSource(), f = a.createBiquadFilter(), g = a.createGain();
+    s.buffer = noise(); f.type = "bandpass"; f.Q.value = 1.4; f.frequency.setValueAtTime(400, t); f.frequency.exponentialRampToValueAtTime(3500, t + 0.35);
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.12, t + 0.08); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.4);
+    s.connect(f).connect(g).connect(a.destination); s.start(t); s.stop(t + 0.45);
+    tone(880, 0.32, 0.12, { type: "sine", vol: 0.1 });
+  },
+  // A reply arrives (expert message or the friend's answer).
+  ping() { tone(988, 0, 0.14, { type: "sine", vol: 0.14 }); tone(1319, 0.12, 0.3, { type: "sine", vol: 0.12 }); },
   // Wrong answer: the crowd groans "Ohh…", then a sad descending trombone.
   wrong2() {
     const a = audio(); if (!a || muted) return;
@@ -206,12 +236,84 @@ function safeHelpsHtml(g, { phone = false } = {}) {
   const rows = left.length
     ? left.map((h, i) => `<li style="--i:${i}"><span class="cc-safe-icon cc-anim-${h}">${ICONS[h]}</span><span class="cc-safe-text"><b>${HELP_NAMES[h]}</b><small>${HELP_LINES[h]}</small></span></li>`).join("")
     : `<li style="--i:0" class="is-none"><span class="cc-safe-text"><b>No helps left</b><small>From here on it is all ${phone ? "you" : name}. Trust your knowledge!</small></span></li>`;
-  return `<div class="cc-safe ${phone ? "is-phone" : ""}" role="status"><div class="cc-safe-card">
+  return `<div class="cc-safe ${phone ? "is-phone" : ""}" role="status" style="${animT("safe:" + g.id + ":" + g.level)}"><div class="cc-safe-card">
     <p class="cc-safe-kick">🛡 SAFE POINT REACHED</p>
     <h3>${fmt(LADDER[g.level - 1])} CardioCoins are safe!</h3>
     <p class="cc-safe-sub">${phone ? "Your" : name + ", your"} helps for the road ahead${left.length ? ` · ${left.length} left` : ""}</p>
     <ul class="cc-safe-list">${rows}</ul></div></div>`;
 }
+/* ---------- cinematic moments (welcome, expert chat, friend call) ----------
+   Screens redraw often (fan counts, clocks). Each moment remembers when it started, and its CSS delays include
+   --t (minus the seconds already played), so a redraw continues the animation instead of starting it again. */
+const animStart = new Map();
+function animT(key) {
+  if (!animStart.has(key)) animStart.set(key, Date.now());
+  return `--t:-${((Date.now() - animStart.get(key)) / 1000).toFixed(2)}s`;
+}
+export const stripAnimT = (html) => html.replace(/--t:-[\d.]+s/g, "--t:0");
+const clock = (msTime) => new Date(msTime || Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const initials = (name) => esc(String(name || "?").trim().split(/\s+/).map((w) => w[0]).slice(0, 2).join("").toUpperCase());
+
+// Welcome intro before question 1: the name, the road to 1,000,000 (safe points marked) and the 5 helps.
+function welcomeHtml(g, ep, { phone = false, mine = false } = {}) {
+  if (!(g?.status === "ready" && g.contestant && g.help?.type === "welcome")) return "";
+  const t = animT("welcome:" + g.id + ":" + g.help.at);
+  const pts = LADDER.map((_, i) => [40 + i * 66, 112 + Math.round(Math.sin(i * 0.78) * 38)]);
+  const big = (lv) => CHECKPOINTS.includes(lv) || lv === 15;
+  const nodes = pts.map(([x, y], i) => {
+    const lv = i + 1, r = lv === 15 ? 22 : big(lv) ? 17 : 11;
+    const label = big(lv) ? `<text x="${x}" y="${y - r - 10}" class="cc-road-amt">${fmt(LADDER[i])}${lv < 15 ? " · SAFE" : ""}</text>` : "";
+    return `<g class="cc-road-node ${big(lv) ? "is-safe" : ""} ${lv === 15 ? "is-top" : ""}" style="--i:${i}">${label}<circle cx="${x}" cy="${y}" r="${r}"/><text x="${x}" y="${y + 4}" class="cc-road-n">${lv === 15 ? "🏆" : lv}</text></g>`;
+  }).join("");
+  const road = `<svg class="cc-road-svg" viewBox="0 0 1000 175" aria-hidden="true"><polyline class="cc-road-line" points="${pts.map((p) => p.join(",")).join(" ")}" pathLength="100"/>${nodes}</svg>`;
+  const aids = HELPS.map((h, i) => `<li style="--i:${i}"><span class="cc-safe-icon cc-anim-${h}">${ICONS[h]}</span><span class="cc-safe-text"><b>${HELP_NAMES[h]}</b><small>${HELP_LINES[h]}</small></span></li>`).join("");
+  const name = esc(g.contestant.name);
+  return `<div class="cc-welcome ${phone ? "is-phone" : ""}" style="${t}">
+    <div class="cc-wel-head">${COIN}<p class="cc-wel-kick">EPISODE ${ep?.number || ""} · IN THE HOT SEAT</p><h2>Welcome, <b>${name}</b>!</h2></div>
+    <div class="cc-road"><p>${mine ? "Your" : name + "'s"} road to <b>1,000,000</b> CardioCoins · safe at <b>1,000</b> and <b>50,000</b></p>${road}</div>
+    <div class="cc-wel-aids"><p>${mine ? "Your" : name + "'s"} 5 helps</p><ul class="cc-safe-list">${aids}</ul></div></div>`;
+}
+
+// Ask the expert: a chat-app conversation (the help request goes out, the expert types, the reply comes in).
+function expertChatHtml(g, { phone = false } = {}) {
+  const h = g.help || {};
+  const name = esc(g.contestant?.name || "The competitor");
+  const opts = (g.question?.options || []).map((o, i) => (o === null ? "" : `<li><b>${L[i]}</b> ${esc(o)}</li>`)).join("");
+  const out = `<div class="cc-msg is-out ${h.done ? "is-static" : ""}" style="${animT("exp:" + g.id + ":" + h.at)}"><p>🆘 <b>${name}</b> needs your help for <b>${fmt(LADDER[g.level - 1])}</b> CardioCoins!</p>
+    <p class="cc-msg-q">${esc(g.question?.text || "")}</p><ol>${opts}</ol><time>${clock(h.at)} <i class="cc-ticks">✓✓</i></time></div>`;
+  const reply = h.done
+    ? `<div class="cc-msg is-in" style="${animT("expans:" + g.id + ":" + h.answered_at)}">${h.answer !== null && h.answer !== undefined ? `<p class="cc-msg-pick">I'd go with <b>${L[h.answer]}</b></p>` : ""}${h.tip ? `<p>${esc(h.tip)}</p>` : ""}<time>${clock(h.answered_at)}</time></div>`
+    : `<div class="cc-msg is-in is-typing" style="${animT("exp:" + g.id + ":" + h.at)}"><span></span><span></span><span></span></div>`;
+  return `<div class="cc-chat ${phone ? "is-phone" : ""}"><div class="cc-chat-head"><span class="cc-chat-av">${ICONS.expert}</span><div><b>The Expert</b><small>${h.done ? "online" : "typing…"}</small></div></div>
+    <div class="cc-chat-body">${out}${reply}</div></div>`;
+}
+
+// Ask a friend: a phone call. It rings, “NAME, I need your help!” – “Sure, go on!”, then the friend's answer and how sure they are.
+function friendCallHtml(g, { phone = false } = {}) {
+  const h = g.help || {};
+  const me = esc(g.contestant?.name || "Competitor"), fr = esc(h.friend_name || "Friend");
+  const t = animT("call:" + g.id + ":" + h.at);
+  const answer = h.done
+    ? `<div class="cc-call-ans" style="${animT("callans:" + g.id + ":" + h.answered_at)}"><p><b>${fr}</b> says</p><strong>${L[h.answer]}${g.question?.options?.[h.answer] ? `<small>${esc(g.question.options[h.answer])}</small>` : ""}</strong>
+        ${h.sure !== null && h.sure !== undefined ? `<div class="cc-sure"><i style="--w:${h.sure}%"></i><span>${h.sure}% sure</span></div>` : ""}${h.note ? `<q>${esc(h.note)}</q>` : ""}</div>`
+    : `<p class="cc-call-wait">${fr} is thinking<span class="cc-dots"><i></i><i></i><i></i></span></p>`;
+  return `<div class="cc-call ${phone ? "is-phone" : ""} ${h.done ? "is-done" : ""}" style="${t}">
+    <div class="cc-call-row">
+      <div class="cc-call-p"><span class="cc-av">${initials(g.contestant?.name)}</span><b>${me}</b><small>in the hot seat</small></div>
+      <div class="cc-call-mid"><span class="cc-ring">${ICONS.friend}</span><i class="cc-wave"></i><i class="cc-wave w2"></i><small>${h.done ? "on the line" : "calling…"}</small></div>
+      <div class="cc-call-p"><span class="cc-av is-friend">${initials(h.friend_name)}</span><b>${fr}</b><small>${h.on_stage ? "on the stage" : "in the hall"}</small></div>
+    </div>
+    <div class="cc-call-lines"><p class="cc-line l1">“${fr}, I need your help!”</p><p class="cc-line l2">“Sure, go on!”</p></div>
+    ${answer}</div>`;
+}
+// The help area on the stage: the cinematic moments for expert and friend, the plain box for the others.
+function stageHelpHtml(g, opts) {
+  const h = g.help || {};
+  if (h.type === "expert" && g.status === "playing") return expertChatHtml(g, opts);
+  if (h.type === "friend" && g.status === "playing") return friendCallHtml(g, opts);
+  return helpBox(g);
+}
+
 function helpsHtml(g, { clickable = false } = {}) {
   const used = g?.lifelines || {};
   return `<div class="cc-helps">${HELPS.map((h) => `<button type="button" class="cc-help ${used[h] ? "is-used" : ""}" ${clickable ? `data-help="${h}"` : "tabindex=\"-1\""} ${used[h] || !clickable ? "disabled" : ""} title="${HELP_NAMES[h]}" aria-label="${HELP_NAMES[h]}${used[h] ? " (used)" : ""}">${ICONS[h]}</button>`).join("")}</div>`;
@@ -235,8 +337,8 @@ function helpBox(g, { forAdmin = false } = {}) {
     const total = (h.counts || []).reduce((a, b) => a + b, 0) || 1;
     return `<div class="cc-box cc-poll">${ICONS.audience}<div class="cc-bars">${(h.counts || [0, 0, 0, 0]).map((n, i) => `<div class="cc-bar"><i style="--h:${Math.round((n * 100) / total)}%"></i><em>${Math.round((n * 100) / total)}%</em><b>${L[i]}</b></div>`).join("")}</div></div>`;
   }
-  if (h.type === "friend") return `<div class="cc-box">${ICONS.friend}<p>${h.done ? `<b>${esc(h.friend_name)}</b> says: <strong class="cc-say">${L[h.answer]}</strong>${h.note ? ` <q>${esc(h.note)}</q>` : ""}` : `Calling <b>${esc(h.friend_name)}</b>… waiting for their answer`}</p></div>`;
-  if (h.type === "expert") return `<div class="cc-box">${ICONS.expert}<p>${h.done ? `<b>The expert:</b> ${esc(h.tip)}` : `<b>Asking the expert…</b>${forAdmin ? " Type the tip below." : ""}`}</p></div>`;
+  if (h.type === "friend") return `<div class="cc-box">${ICONS.friend}<p>${h.done ? `<b>${esc(h.friend_name)}</b> says: <strong class="cc-say">${L[h.answer]}</strong>${h.sure !== null && h.sure !== undefined ? ` · ${h.sure}% sure` : ""}${h.note ? ` <q>${esc(h.note)}</q>` : ""}` : `Calling <b>${esc(h.friend_name)}</b>… waiting for their answer`}</p></div>`;
+  if (h.type === "expert") return `<div class="cc-box">${ICONS.expert}<p>${h.done ? `<b>The expert:</b> ${h.answer !== null && h.answer !== undefined ? `<strong class="cc-say">${L[h.answer]}</strong> ` : ""}${esc(h.tip || "")}` : `<b>Asking the expert…</b>${forAdmin ? " Type the tip below." : ""}`}</p></div>`;
   return "";
 }
 const resultTitle = (g) => (g.status === "won" ? "Top prize!" : g.status === "walked" ? "Walked away with" : "Leaves with");
@@ -279,7 +381,7 @@ function standingsHtml(ep, { title = true, compact = false } = {}) {
       (fans.length > 3 ? `<ol class="cc-fanlist" start="4">${fans.slice(3).map((f) => `<li><span>${esc(f.name)}</span><em>${f.points} pts</em></li>`).join("")}</ol>` : "")
     : `<p class="cc-sub">No fan points yet.</p>`;
   return (title ? `<div class="cc-title">${COIN}<div><strong>Episode ${ep.number} · Results</strong><span>CardioCoin Challenge</span></div></div>` : "") +
-    `<div class="cc-results"><section><h3>🏆 Competitors</h3>${list}</section><section><h3>👥 Top fans</h3>${podium}</section></div>`;
+    `<div class="cc-results"><section><h3>🏆 Competitors</h3>${list}</section><section><h3>👥 Top fans</h3><p class="cc-fan-rule">Most right answers · fastest total time breaks ties</p>${podium}</section></div>`;
 }
 // The fans' meter under the answers: how many answered while the question is open, how many got it right after the reveal.
 function fansLine(g) {
@@ -311,7 +413,8 @@ const pasteInfo = (parsed) => {
 /* ================= ADMIN ================= */
 export function createGameAdmin({ api, joinHtml }) {
   const st = { on: localStorage.getItem("cc-mode") === "1", data: null, error: "", editing: null, addStars: 1, paste: "", timersOpen: false,
-    render: () => {}, presenter: () => false, prev: null, busy: false, auto: "", lastPoll: 0 };
+    render: () => {}, presenter: () => false, prev: null, busy: false, auto: "", lastPoll: 0,
+    remote: localStorage.getItem("cc-remote") === "1", expAns: null, friendAns: null, friendSure: 70, helpKey: "" };
   const S = () => st.data?.game || null; // { episode, game }
   const call = async (body) => {
     st.busy = true;
@@ -357,7 +460,12 @@ export function createGameAdmin({ api, joinHtml }) {
     if (g.status === "walked" && p.status !== "walked") SOUND.correct();
     if (g.status === "ready" && p.status !== "ready" && g.contestant) SOUND.checkpoint();
     if (g.question?.id && g.question.id !== p.question?.id && (g.status === "playing" || g.status === "qualifier")) SOUND.question();
-    if (Object.keys(g.lifelines || {}).length > Object.keys(p.lifelines || {}).length) SOUND.help();
+    const h = g.help || {}, ph = p.help || {};
+    if (h.type === "welcome" && ph.type !== "welcome") SOUND.welcome();
+    if (h.type === "friend" && ph.type !== "friend") SOUND.ring();
+    else if (h.type === "expert" && ph.type !== "expert") SOUND.sent();
+    else if (Object.keys(g.lifelines || {}).length > Object.keys(p.lifelines || {}).length) SOUND.help();
+    if (["friend", "expert"].includes(h.type) && h.done && !ph.done) SOUND.ping();
   }
 
   const title = (ep) => `<div class="cc-title">${COIN}<div><strong>CardioCoin Challenge</strong><span>${ep ? "Episode " + ep.number + " · " : ""}15 questions to 1,000,000 CardioCoins</span></div></div>`;
@@ -366,12 +474,13 @@ export function createGameAdmin({ api, joinHtml }) {
     if (!ep) return `<div class="cc-stage">${title()}<p class="cc-big">Start an episode to open registration.</p></div>`;
     if (ep.screen === "standings") return `<div class="cc-stage">${ep.status === "ended" ? confettiHtml() : ""}${standingsHtml(ep)}</div>`;
     const players = ep.players || [];
-    if (!g) return `<div class="cc-stage">${title(ep)}<div class="cc-reg"><div><p class="cc-big">Register on your phone to play!</p><p class="cc-sub">Registered players answer every question as fans (the top 3 fans win) and can win the hot seat with the speed question.</p>
+    if (!g) return `<div class="cc-stage">${title(ep)}<div class="cc-reg"><div><p class="cc-big">Register on your phone to play!</p><p class="cc-sub">Registered players answer every question as fans: never knocked out, one point per right answer, fastest time breaks ties (the top 3 fans win) and can win the hot seat with the speed question.</p>
       <div class="cc-count"><strong>${players.length}</strong><span>registered</span></div><div class="cc-names">${players.slice(-40).map((p) => `<span>${esc(p.name)}</span>`).join("")}</div></div>${joinHtml?.() || ""}</div>
       ${ep.standings?.length ? standingsHtml(ep, { compact: true }) : ""}</div>`;
     const eligible = players.filter((p) => !(g.played || []).includes(p.id)).length;
     if (g.status === "qualifier") return `<div class="cc-stage">${title(ep)}<p class="cc-kick">⚡ SPEED QUESTION · fastest correct answer plays ${clockHtml(g.closes_at)}</p><h2 class="hlp-question">${esc(g.question?.text)}</h2>${answersHtml(g)}
       <p class="cc-sub">${g.answered || 0} of ${eligible} players answered</p></div>`;
+    if (g.status === "ready" && g.help?.type === "welcome" && g.contestant) return `<div class="cc-stage cc-stage-welcome">${welcomeHtml(g, ep)}</div>`;
     if (g.status === "ready") return `<div class="cc-stage">${title(ep)}${g.question ? `<p class="cc-kick">⚡ SPEED QUESTION RESULT</p>${answersHtml(g)}` : ""}
       ${g.ranking?.length ? `<ol class="cc-rank">${g.ranking.map((r, i) => `<li class="${i === 0 ? "is-first" : ""}"><b>${i + 1}</b><span>${esc(r.name)}</span><time>${secs(r.ms)}</time></li>`).join("")}</ol>` : ""}
       ${g.contestant ? `<p class="cc-big cc-hot">🔥 <b>${esc(g.contestant.name)}</b> takes the hot seat!</p>` : `<p class="cc-big">Nobody answered correctly. Run the speed question again or choose a player.</p>`}</div>`;
@@ -382,14 +491,31 @@ export function createGameAdmin({ api, joinHtml }) {
     if (!canAct) st.friendPick = false;
     const friends = players.filter((p) => p.id !== g.contestant?.id);
     const friendBox = st.friendPick && canAct ? `<div class="cc-box cc-friendpick">${ICONS.friend}<div><p><b>Ask a friend:</b> who does ${esc(g.contestant?.name || "the competitor")} call?</p>
-        <div class="cc-friendlist">${friends.length ? friends.map((p) => `<button type="button" data-cc-friend="${p.id}">${esc(p.name)}</button>`).join("") : "<span>No other registered players.</span>"}<button type="button" class="ghost" data-cc="friendcancel">Cancel</button></div></div></div>` : "";
+        <div class="cc-friendlist">${friends.length ? friends.map((p) => `<button type="button" data-cc-friend="${p.id}">${esc(p.name)}</button>`).join("") : "<span>No other registered players.</span>"}<button type="button" data-cc="friendstage">🎤 Someone on the stage</button><button type="button" class="ghost" data-cc="friendcancel">Cancel</button></div></div></div>` : "";
     return `<div class="cc-stage cc-play">${g.status === "won" || g.status === "walked" ? confettiHtml() : ""}<div class="cc-main">
         <div class="cc-top">${helpsHtml(g, { clickable: canAct && !helpRunning })}<div class="cc-player"><span>Episode ${ep.number} · in the hot seat</span><strong>${esc(g.contestant?.name || "")}</strong></div></div>
         ${ended ? `<div class="cc-final">${COIN}<span>${resultTitle(g)}</span><strong>${fmt(g.prize)}</strong><em>CardioCoins</em></div>` : ""}
-        ${friendBox || helpBox(g)}${safeHelpsHtml(g)}
+        ${friendBox || stageHelpHtml(g)}${safeHelpsHtml(g)}
         ${g.question ? `<p class="cc-kick">QUESTION ${g.level} FOR ${fmt(LADDER[g.level - 1])} CARDIOCOINS</p><h2 class="hlp-question">${esc(g.question.text)}</h2>${answersHtml(g, { clickable: canAct ? "data-cc-lock" : "" })}${fansLine(g)}` : ""}
         ${ended && ep.standings?.length ? standingsHtml(ep, { compact: true }) : ""}
       </div><aside class="cc-side">${COIN}${ladderHtml(g)}</aside></div>`;
+  }
+
+  // Remote mode (the host's phone): a small summary of the projector instead of the full stage.
+  function remoteHtml() {
+    const d = st.data || {}, s = S(), ep = s?.episode, g = s?.game;
+    const top = `<p class="cc-remote-kick">📱 REMOTE · the projector shows the stage</p>`;
+    if (!ep) return `<div class="cc-remote">${top}<p>No episode running.</p></div>`;
+    if (ep.screen === "standings") return `<div class="cc-remote">${top}<p>📋 Standings are on the screen.</p></div>`;
+    if (!g) return `<div class="cc-remote">${top}<p>Registration: <b>${(ep.players || []).length}</b> players.</p></div>`;
+    const who = g.contestant ? `<b>${esc(g.contestant.name)}</b>` : "nobody yet";
+    if (g.status === "qualifier") return `<div class="cc-remote">${top}<p>⚡ Speed question · ${g.answered || 0} answered ${clockHtml(g.closes_at)}</p><p class="cc-remote-q">${esc(g.question?.text || "")}</p></div>`;
+    if (g.status === "ready") return `<div class="cc-remote">${top}<p>🔥 In the hot seat: ${who}${g.help?.type === "welcome" ? " · 🎬 welcome on screen" : ""}</p></div>`;
+    const opts = (g.question?.options || []).map((o, i) => o === null ? "" : `<li class="${d.key === i ? "is-key" : ""} ${g.answer === i ? "is-locked" : ""}"><b>${L[i]}</b> ${esc(o)}${d.key === i ? " <em>✓ key</em>" : ""}</li>`).join("");
+    const state = g.answer_state === "locked" ? `🔒 Locked: <b>${L[g.answer]}</b>` : g.answer_state === "correct" ? "✓ Correct" : g.answer_state === "wrong" ? "✗ Wrong" : `Open ${clockHtml(g.closes_at)}`;
+    return `<div class="cc-remote">${top}<p>${who} · Question <b>${g.level || "–"}</b> for ${fmt(LADDER[(g.level || 1) - 1])} · ${state}</p>
+      ${g.question ? `<p class="cc-remote-q">${esc(g.question.text)}</p><ol class="cc-remote-opts">${opts}</ol>` : ""}${helpBox(g)}
+      ${g.fans ? `<p class="cc-note">👥 Fans answered: ${g.fans.answered} of ${g.fans.total}</p>` : ""}</div>`;
   }
 
   // Small faded buttons on the projector: the next step only, never the answer key.
@@ -401,11 +527,12 @@ export function createGameAdmin({ api, joinHtml }) {
     else if (ep.screen === "standings") x = b("screen-game", "Back to the game");
     else if (!g || ["won", "lost", "walked", "ended"].includes(g.status)) x = b("speed", "⚡ Next competitor") + (ep.standings?.length ? b("screen-standings", "📋 Standings") + b("end", "🏁 End episode") : "");
     else if (g.status === "qualifier") x = b("speedclose", "Stop · pick fastest");
-    else if (g.status === "ready") x = g.contestant ? b("next", "▶ Question 1") : b("speed", "⚡ Speed question again");
+    else if (g.status === "ready") x = g.contestant ? (g.help?.type === "welcome" ? "" : b("welcome", "🎬 Welcome " + esc(g.contestant.name))) + b("next", "▶ Question 1") : b("speed", "⚡ Speed question again");
     else if (g.answer_state === "open") {
       const h = g.help || {};
       if (h.type === "audience" && h.open) x += b("audienceclose", "📊 Show vote");
-      if (h.type === "expert" && !h.done) x += b("expertprompt", "🩺 Type expert tip");
+      if (h.type === "expert" && !h.done) x += b("expertprompt", "🩺 Type the expert's reply");
+      if (h.type === "friend" && !h.done && h.on_stage) x += b("friendprompt", "🎤 Enter the friend's answer");
       if (h.type && h.done) x += b("helpclear", "Hide help box");
     } else if (g.answer_state === "locked") x = b("reveal", "🎬 Reveal");
     else if (g.answer_state === "correct" && g.level < 15) x = b("next", "▶ Question " + (g.level + 1));
@@ -424,6 +551,7 @@ export function createGameAdmin({ api, joinHtml }) {
     const err = st.error ? `<p class="hlp-error">${esc(st.error)}</p>` : "";
     const head = `<div class="cc-ctl-head"><strong>🏆 CardioCoin Challenge</strong><button type="button" data-cc="sound" class="ghost" title="Sound on the projector">${muted ? "🔇" : "🔊"}</button>
       ${ep ? `<button type="button" data-cc="screen-${ep.screen === "standings" ? "game" : "standings"}" class="ghost">${ep.screen === "standings" ? "Show the game" : "📋 Standings"}</button>` : ""}
+      <button type="button" data-cc="remote" class="ghost ${st.remote ? "on" : ""}" title="Use this phone as the remote: the projector keeps the stage">${st.remote ? "🖥 Show the stage here" : "📱 Remote mode"}</button>
       <button type="button" data-cc="close" class="ghost">Back to lecture questions</button></div>`;
     let step = "";
     const players = ep?.players || [];
@@ -445,15 +573,25 @@ export function createGameAdmin({ api, joinHtml }) {
         step = `<p>${g.answered || 0} answered · key <b>${L[d.key] ?? "?"}</b> ${clockHtml(g.closes_at)}</p><p class="cc-note">Stops by itself when the time is up.</p><button type="button" class="primary" data-cc="speedclose">Stop now and pick the fastest</button>`;
       } else if (g.status === "ready") {
         step = `<p>Competitor: <b>${esc(g.contestant?.name || "nobody yet")}</b></p>${pickPlayer("Change competitor")}
-          ${g.contestant ? `<button type="button" class="primary" data-cc="next">▶ Question 1 ${starsHtml(1)}</button>` : ""}<button type="button" class="ghost" data-cc="speed">⚡ Run the speed question again</button>`;
+          ${g.contestant ? `${g.help?.type === "welcome" ? `<p class="cc-note">🎬 The welcome is on the screen.</p>` : `<button type="button" class="primary" data-cc="welcome">🎬 Welcome ${esc(g.contestant.name)} (music, road to 1,000,000, helps)</button>`}
+            <button type="button" class="${g.help?.type === "welcome" ? "primary" : "ghost"}" data-cc="next">▶ Question 1 ${starsHtml(1)}</button>` : ""}<button type="button" class="ghost" data-cc="speed">⚡ Run the speed question again</button>`;
       } else if (g.status === "playing") {
         const h = g.help || {};
         step = `<p>Question <b>${g.level}</b> ${starsHtml(starsFor(g.level))} for ${fmt(LADDER[g.level - 1])} · key <b>${L[d.key] ?? "?"}</b> <small>(only you see this)</small></p>`;
         if (d.audience && !["correct", "wrong"].includes(g.answer_state)) step += `<p class="cc-note">👥 Fans so far: ${d.audience.map((n, i) => `${L[i]} ${n}`).join(" · ")} ${g.answer_state === "open" ? clockHtml(g.closes_at) : ""}</p>`;
         if (g.answer_state === "open") {
           step += `<p class="cc-note">Waiting for ${esc(g.contestant?.name || "")} to lock an answer on their phone. Or lock it for them:</p><div class="cc-row">${L.map((x, i) => `<button type="button" data-cc-lock="${i}" ${g.question?.options[i] === null ? "disabled" : ""}>${x}</button>`).join("")}</div>`;
+          const running = !!(h.type && !h.done);
+          step += `<p class="cc-note">Helps (tap to use one for ${esc(g.contestant?.name || "the competitor")}):</p><div class="cc-ctl-helps">${helpsHtml(g, { clickable: !running })}</div>`;
+          if (st.friendPick && !running) step += `<div class="cc-form"><p><b>📞 Who is the friend?</b></p><div class="cc-friendlist">${players.filter((p) => p.id !== g.contestant?.id).map((p) => `<button type="button" data-cc-friend="${p.id}">${esc(p.name)}</button>`).join("")}
+              <button type="button" data-cc="friendstage">🎤 Someone on the stage</button><button type="button" class="ghost" data-cc="friendcancel">Cancel</button></div></div>`;
           if (h.type === "audience" && h.open) step += `<button type="button" class="primary" data-cc="audienceclose">Show the vote now</button>`;
-          if (h.type === "expert" && !h.done) step += `<label class="cc-tip">Expert tip<textarea id="ccTip" rows="2" maxlength="280" placeholder="e.g. Think about the ECG criteria…"></textarea></label><button type="button" class="primary" data-cc="expert">Send the tip to the screen</button>`;
+          const letters = (attr, on) => `<div class="cc-row cc-letters">${L.map((x, i) => g.question?.options[i] === null ? "" : `<button type="button" ${attr}="${i}" class="${on === i ? "on" : ""}">${x}</button>`).join("")}</div>`;
+          if (h.type === "expert" && !h.done) step += `<div class="cc-form"><p><b>🩺 Reply as the expert</b> <small>(the message appears on the screen)</small></p>${letters("data-cc-expans", st.expAns)}
+              <textarea id="ccTip" rows="2" maxlength="280" placeholder="Your message, e.g. Think about the ECG criteria…"></textarea><button type="button" class="primary" data-cc="expert">Send the reply ➤</button></div>`;
+          if (h.type === "friend" && !h.done) step += `<div class="cc-form"><p><b>📞 ${esc(h.friend_name)}'s answer</b> <small>${h.on_stage ? "(on the stage: enter it here)" : "(answering on their phone… or enter it for them)"}</small></p>${letters("data-cc-fans", st.friendAns)}
+              <label class="cc-sure-in">How sure? <input type="range" id="ccSure" min="0" max="100" step="10" value="${st.friendSure}"><output>${st.friendSure}%</output></label>
+              <button type="button" class="primary" data-cc="friendsend" ${st.friendAns === null ? "disabled" : ""}>Show the answer on the screen ➤</button></div>`;
           if (h.type && h.done) step += `<button type="button" class="ghost" data-cc="helpclear">Hide the help box</button>`;
         } else if (g.answer_state === "locked") step += `<p>Final answer: <b>${L[g.answer]}</b></p><button type="button" class="primary" data-cc="reveal">🎬 Reveal</button>`;
         else if (g.answer_state === "correct") step += g.level < 15 ? `<p>✓ Correct!</p><button type="button" class="primary" data-cc="next">▶ Question ${g.level + 1} ${starsHtml(starsFor(g.level + 1))}</button>` : "";
@@ -569,17 +707,37 @@ export function createGameAdmin({ api, joinHtml }) {
     const g = S()?.game;
     const a = t.dataset.cc;
     if (t.dataset.ccStars !== undefined) { st.addStars = Number(t.dataset.ccStars); st.render(); return; }
-    if (st.busy && !["cancel", "sound", "timersopen", "friendcancel"].includes(a)) return;
+    if (st.busy && !["cancel", "sound", "timersopen", "friendcancel", "remote"].includes(a)) return;
     if (t.dataset.ccLock !== undefined) { const x = L[t.dataset.ccLock]; if (await askConfirm(`Lock answer ${x} for ${g?.contestant?.name || "the competitor"}?`, { title: `Final answer ${x}?`, icon: "🔒", ok: `Lock ${x}` })) await call({ action: "game_lock", selected: Number(t.dataset.ccLock) }); return; }
     if (t.dataset.help) {
       const h = t.dataset.help;
       if (h === "friend") { st.friendPick = true; st.render(); return; }
       if (!await askConfirm(`Use it for ${g?.contestant?.name || "the competitor"}? Each help works once.`, { title: HELP_NAMES[h], icon: "🛟", ok: "Use it" })) return;
       audio(); await call({ action: "game_help", type: h });
-      if (h === "expert" && !st.error) { const tip = ((await askText("Type the tip to show on the screen, or skip and type it later in the panel.", { title: "The expert's tip", icon: "🩺", placeholder: "e.g. Think about the ECG criteria…", cancel: "Later" })) || "").trim(); if (tip) await call({ action: "game_expert", tip }); }
+      if (h === "expert" && !st.error && !st.remote) { const tip = ((await askText("Type the tip to show on the screen, or skip and type it later in the panel.", { title: "The expert's tip", icon: "🩺", placeholder: "e.g. Think about the ECG criteria…", cancel: "Later" })) || "").trim(); if (tip) await call({ action: "game_expert", tip }); }
       return;
     }
     if (t.dataset.ccFriend) { st.friendPick = false; audio(); await call({ action: "game_help", type: "friend", friend_id: t.dataset.ccFriend }); return; }
+    if (t.dataset.ccExpans !== undefined) { const i = Number(t.dataset.ccExpans); st.expAns = st.expAns === i ? null : i; st.render(); return; }
+    if (t.dataset.ccFans !== undefined) { st.friendAns = Number(t.dataset.ccFans); st.render(); return; }
+    if (a === "friendstage") {
+      const name = ((await askText("They answer out loud; you enter their answer and how sure they are.", { title: "Friend on the stage", icon: "🎤", placeholder: "Friend's name", ok: "Call them", max: 40 })) || "").trim();
+      if (!name) return;
+      st.friendPick = false; audio(); await call({ action: "game_help", type: "friend", friend_id: "stage", friend_name: name }); return;
+    }
+    if (a === "friendsend") {
+      if (st.friendAns === null) return;
+      const sure = Number($("ccSure")?.value ?? st.friendSure);
+      await call({ action: "game_friend_answer", selected: st.friendAns, sure }); return;
+    }
+    if (a === "friendprompt") {
+      // Presenter view on the laptop: letter then how sure, in two pop-ups.
+      const opts = (g?.question?.options || []).map((o, i) => (o === null ? null : L[i])).filter(Boolean);
+      const pick = ((await askText(`Type the letter the friend chose (${opts.join(", ")}).`, { title: "Friend's answer", icon: "🎤", ok: "Next", max: 1 })) || "").trim().toUpperCase();
+      if (!opts.includes(pick)) return;
+      const sure = Number(((await askText("How sure is the friend, from 0 to 100?", { title: "How sure?", icon: "🎤", value: "70", ok: "Show it", max: 3 })) || "").trim());
+      await call({ action: "game_friend_answer", selected: L.indexOf(pick), sure: Number.isFinite(sure) ? sure : null }); return;
+    }
     if (a === "friendcancel") { st.friendPick = false; st.render(); return; }
     if (t.dataset.ccEdit) { const q = st.data.questions.find((x) => x.id === t.dataset.ccEdit); st.editing = { ...q, options: [...q.options] }; st.render(); return; }
     if (t.dataset.ccDel) { if (await askConfirm("It will be removed from the question bank.", { title: "Delete this question?", icon: "🗑", ok: "Delete", danger: true })) await call({ action: "game_q_delete", id: t.dataset.ccDel }); return; }
@@ -620,6 +778,8 @@ export function createGameAdmin({ api, joinHtml }) {
     const timers = () => ({ speed_s: Number($("ccSpeedS")?.value), fan_s: Number($("ccFanS")?.value), vote_s: Number($("ccVoteS")?.value) });
     if (a === "sound") { muted = !muted; localStorage.setItem("cc-muted", muted ? "1" : "0"); if (muted) MUSIC.set("none"); else audio(); st.render(); musicFor(S()); return; }
     if (a === "timersopen") { st.timersOpen = !st.timersOpen; st.render(); return; }
+    if (a === "remote") { st.remote = !st.remote; localStorage.setItem("cc-remote", st.remote ? "1" : "0"); st.lastStage = ""; st.render(); return; }
+    if (a === "welcome") { audio(); await call({ action: "game_welcome" }); return; }
     if (a === "cancel") { st.editing = null; st.render(); return; }
     if (a === "addmany") {
       const items = parseBank($("ccPaste")?.value ?? st.paste).filter((p) => !p.problem);
@@ -645,7 +805,7 @@ export function createGameAdmin({ api, joinHtml }) {
     if (a === "end") { if (!await askConfirm("The results go up on the screen." + (g && !["won", "lost", "walked", "ended"].includes(g.status) ? " The current competitor keeps what is banked." : ""), { title: "End this episode?", icon: "🏁", ok: "End and show results" })) return; await call({ action: "game_episode_end" }); return; }
     if (a === "screen-standings" || a === "screen-game") { await call({ action: "game_screen", screen: a.slice(7) }); return; }
     if (a === "contestant") { await call({ action: "game_contestant", guest_id: $("ccPlayer").value }); return; }
-    if (a === "expert") { const tip = $("ccTip").value.trim(); if (!tip) return; await call({ action: "game_expert", tip }); return; }
+    if (a === "expert") { const tip = $("ccTip").value.trim(); if (!tip && st.expAns === null) return; await call({ action: "game_expert", tip, answer: st.expAns }); return; }
     if (a === "expertprompt") { const tip = ((await askText("Type the tip to show on the screen.", { title: "The expert's tip", icon: "🩺", placeholder: "e.g. Think about the ECG criteria…" })) || "").trim(); if (tip) await call({ action: "game_expert", tip }); return; }
     const map = { speed: "game_speed_start", speedclose: "game_speed_close", next: "game_next", reveal: "game_reveal", audienceclose: "game_audience_close", helpclear: "game_help_clear" };
     if (map[a]) { audio(); await call({ action: map[a] }); }
@@ -664,6 +824,7 @@ export function createGameAdmin({ api, joinHtml }) {
     } catch (err) { status.textContent = err.message; }
   }
   function onInput(e) {
+    if (e.target.id === "ccSure") { st.friendSure = Number(e.target.value); const o = e.target.parentElement.querySelector("output"); if (o) o.textContent = st.friendSure + "%"; return; }
     const pi = e.target.dataset?.ccPlan;
     if (pi !== undefined && st.planEdit) {
       if (pi === "0") st.planEdit.speed = e.target.value; else st.planEdit.questions[Number(pi) - 1] = e.target.value;
@@ -708,15 +869,19 @@ export function createGameAdmin({ api, joinHtml }) {
       if (!st.data) { live.innerHTML = `<div class="cc-stage"><p class="cc-big">Loading the game…</p></div>`; st.lastStage = ""; bank.innerHTML = ""; void load(); return true; }
       // Redraw the stage only when it changed, so a click on a choice or help is never lost to a refresh.
       // (The clocks tick by themselves, so their current text is left out of the comparison.)
-      const stage = stageHtml() + (presenter ? presenterControls() : "");
-      const sig = stage.replace(/<span class="cc-clock[^"]*"( data-until="\d+")>[^<]*<\/span>/g, "<span$1></span>");
-      if (sig !== st.lastStage || !live.querySelector(":scope > .cc-stage")) { live.innerHTML = stage; st.lastStage = sig; }
+      const hg = S()?.game, hh = hg?.help || {}, hk = (hg?.id || "") + ":" + (hh.type || "") + ":" + (hh.at || "");
+      if (hk !== st.helpKey) { st.helpKey = hk; st.expAns = null; st.friendAns = null; st.friendSure = 70; }
+      const remote = st.remote && !presenter;
+      $("hlpConsole")?.classList.toggle("cc-remote-on", remote);
+      const stage = remote ? remoteHtml() : stageHtml() + (presenter ? presenterControls() : "");
+      const sig = stripAnimT(stage).replace(/<span class="cc-clock[^"]*"( data-until="\d+")>[^<]*<\/span>/g, "<span$1></span>");
+      if (sig !== st.lastStage || !live.querySelector(remote ? ":scope > .cc-remote" : ":scope > .cc-stage")) { live.innerHTML = stage; st.lastStage = sig; }
       // Keep what the host is typing (edit form, paste box, timers, expert tip) when live updates arrive.
       const ctl = controlsHtml();
       const ctlSig = ctl.replace(/<span class="cc-clock[^"]*"( data-until="\d+")>[^<]*<\/span>/g, "<span$1></span>");
       if (ctlSig === st.lastCtl && bank.querySelector(":scope > .cc-ctl")) { musicFor(S()); return true; }
       st.lastCtl = ctlSig;
-      const saved = ["ccForm", "ccPaste", "ccTip", "ccSpeedS", "ccFanS", "ccVoteS", "ccPlanEp", "ccPlanSlot"].map((id) => $(id)).filter(Boolean);
+      const saved = ["ccForm", "ccPaste", "ccTip", "ccSure", "ccSpeedS", "ccFanS", "ccVoteS", "ccPlanEp", "ccPlanSlot"].map((id) => $(id)).filter(Boolean);
       const focused = document.activeElement?.id;
       const scroll = bank.scrollTop;
       bank.innerHTML = ctl;
@@ -731,7 +896,7 @@ export function createGameAdmin({ api, joinHtml }) {
 
 /* ================= GUEST (phone) ================= */
 export function createGameGuest({ api, host }) {
-  const st = { state: null, me: null, pick: null, busy: false, msg: "", friendSent: {}, friendPicking: false, render: () => {}, painted: "" };
+  const st = { state: null, me: null, pick: null, busy: false, msg: "", friendSent: {}, friendPicking: false, render: () => {}, painted: "", accepted: {}, sure: 70 };
   const load = async () => {
     try { const r = await api("GET", null, "&game=1"); setNow(r.now); st.state = r.game; st.me = r.me; } catch {}
     paint(); st.render();
@@ -755,7 +920,7 @@ export function createGameGuest({ api, host }) {
   function fanResult(g) {
     const me = st.me || {};
     if (g.correct === null || g.correct === undefined || me.fan_answer === null || me.fan_answer === undefined) return "";
-    return me.fan_answer === g.correct ? `<p class="cc-ok">✓ You were right! +1 point</p>` : `<p class="cc-miss">✗ Not this time</p>`;
+    return me.fan_answer === g.correct ? `<p class="cc-ok">✓ You were right! +1 point</p>` : `<p class="cc-miss">✗ Not this time. Keep going: every question is a new point!</p>`;
   }
   function body() {
     const ep = st.state.episode, g = st.state.game, me = st.me || {}, isMe = !!g && g.contestant?.id === me.id;
@@ -764,7 +929,7 @@ export function createGameGuest({ api, host }) {
     if (ep.screen === "standings") return head + standingsHtml(ep, { title: false }) + myLine();
     if (!me.registered) {
       if (ep.status === "ended") return head + `<p class="cc-sub">This episode has ended.</p>`;
-      return head + `<p class="cc-sub">Register to answer every question as a fan (the top 3 fans win) and to compete for the hot seat.</p><button type="button" class="cc-cta" data-g="register" ${st.busy ? "disabled" : ""}>🏆 Register to play</button>${msg}`;
+      return head + `<p class="cc-sub">Register to answer every question as a fan and to compete for the hot seat. Fans are never knocked out: one point for every right answer, and the fastest total time breaks ties. The top 3 fans win.</p><button type="button" class="cc-cta" data-g="register" ${st.busy ? "disabled" : ""}>🏆 Register to play</button>${msg}`;
     }
     if (!g || g.status === "ended") return head + `<p class="cc-ok">✓ You are registered. The next competitor will be picked by a speed question.</p>${myLine()}`;
     const played = (g.played || []).includes(me.id);
@@ -774,8 +939,9 @@ export function createGameGuest({ api, host }) {
       if (left(g.closes_at) <= 0) return head + `<p class="cc-sub">⏱ Time is up for the speed question.</p>${myLine()}`;
       return head + `<p class="cc-kick">⚡ SPEED QUESTION · tap fast! ${clockHtml(g.closes_at)}</p><h2>${esc(g.question?.text)}</h2>${answersHtml(g, { clickable: "data-speed" })}${msg}`;
     }
+    if (g.status === "ready" && g.help?.type === "welcome" && g.contestant) return head + welcomeHtml(g, ep, { phone: true, mine: isMe }) + (isMe ? "" : myLine());
     if (g.status === "ready") return head + (isMe ? `<p class="cc-hot">🔥 You are in the hot seat!</p><p class="cc-sub">Your questions will appear here. Good luck!</p>`
-      : g.contestant ? `<p class="cc-sub">🔥 <b>${esc(g.contestant.name)}</b> takes the hot seat! Answer every question as a fan to collect points.</p>` : `<p class="cc-sub">Waiting for the host…</p>`) + myLine();
+      : g.contestant ? `<p class="cc-sub">🔥 <b>${esc(g.contestant.name)}</b> takes the hot seat! Answer every question as a fan to collect points: a wrong answer never knocks you out.</p>` : `<p class="cc-sub">Waiting for the host…</p>`) + myLine();
     if (["won", "lost", "walked"].includes(g.status)) return head + `<div class="cc-final">${COIN}<span>${esc(g.contestant?.name || "")} · ${resultTitle(g).toLowerCase()}</span><strong>${fmt(g.prize)}</strong><em>CardioCoins</em></div>${g.question && !isMe ? fanResult(g) + answersHtml(g, { mine: me.fan_answer }) : ""}${myLine()}`;
     // playing
     const h = g.help || {};
@@ -784,24 +950,28 @@ export function createGameGuest({ api, host }) {
       if (g.answer_state === "open") {
         const helps = helpsHtml(g, { clickable: !(h.type && !h.done) });
         const friendPick = st.friendPicking ? `<div class="cc-friends"><p>Choose a friend (registered players):</p>${ep.players.filter((p) => p.id !== me.id).map((p) => `<button type="button" data-friend="${p.id}">${esc(p.name)}</button>`).join("") || "<p>No other registered players.</p>"}<button type="button" class="ghost" data-g="nofriend">Cancel</button></div>` : "";
-        return head + helps + friendPick + helpBox(g) + q + answersHtml(g, { clickable: "data-pickans", pick: st.pick }) +
+        return head + helps + friendPick + stageHelpHtml(g, { phone: true }) + q + answersHtml(g, { clickable: "data-pickans", pick: st.pick }) +
           `<button type="button" class="cc-cta" data-g="lock" ${st.pick === null || st.busy ? "disabled" : ""}>Final answer${st.pick !== null ? ": " + L[st.pick] : ""}</button>
            <button type="button" class="cc-walk" data-g="walk">Stop and keep ${fmt(g.banked)} CardioCoins</button>${msg}`;
       }
-      return head + safeHelpsHtml(g, { phone: true }) + helpBox(g) + q + answersHtml(g) + `<p class="cc-sub">${g.answer_state === "locked" ? "🔒 Locked. Watch the screen…" : g.answer_state === "correct" ? `✓ Correct! You have ${fmt(LADDER[g.level - 1])} CardioCoins.` : ""}</p>`;
+      return head + safeHelpsHtml(g, { phone: true }) + stageHelpHtml(g, { phone: true }) + q + answersHtml(g) + `<p class="cc-sub">${g.answer_state === "locked" ? "🔒 Locked. Watch the screen…" : g.answer_state === "correct" ? `✓ Correct! You have ${fmt(LADDER[g.level - 1])} CardioCoins.` : ""}</p>`;
     }
     if (h.type === "friend" && h.friend_id === me.id && !h.done && !st.friendSent[g.question?.id]) {
-      return head + `<p class="cc-hot">📞 ${esc(g.contestant?.name || "")} is asking you!</p>${q}${answersHtml(g, { clickable: "data-friendans", pick: st.pick })}
-        <input id="ccNote" maxlength="140" placeholder="Short note (optional)" class="cc-input"><button type="button" class="cc-cta" data-g="friendsend" ${st.pick === null ? "disabled" : ""}>Send my answer</button>${msg}`;
+      const caller = esc(g.contestant?.name || "");
+      if (!st.accepted[h.at]) return head + `<div class="cc-incoming"><span class="cc-av">${initials(g.contestant?.name)}</span><p>📞 Incoming call</p><h2>${caller}</h2><small>needs your help on Question ${g.level}</small>
+          <button type="button" class="cc-accept" data-g="accept">${ICONS.friend}<span>Answer</span></button></div>`;
+      return head + `<div class="cc-oncall" style="${animT("oncall:" + h.at)}"><p class="cc-line l1">${caller}: “I need your help!”</p><p class="cc-line l2">You: “Sure, go on!”</p></div>${q}${answersHtml(g, { clickable: "data-friendans", pick: st.pick })}
+        <label class="cc-sure-in is-phone">How sure are you? <input type="range" id="ccSureG" min="0" max="100" step="10" value="${st.sure}"><output>${st.sure}%</output></label>
+        <input id="ccNote" maxlength="140" placeholder="Short note (optional)" class="cc-input"><button type="button" class="cc-cta" data-g="friendsend" ${st.pick === null ? "disabled" : ""}>Send my answer${st.pick !== null ? ": " + L[st.pick] : ""}</button>${msg}`;
     }
     // Fan view: every registered attendee answers on their own.
     const open = g.answer_state === "open" && left(g.closes_at) > 0;
     const vote = h.type === "audience" && h.open;
     if (me.fan_answer === null || me.fan_answer === undefined) {
       if (open) return head + `<p class="cc-kick">${vote ? `📊 Your answer is also a vote for ${esc(g.contestant?.name || "the player")}!` : "👥 FAN QUESTION · answer on your own"} ${clockHtml(g.closes_at)}</p>${q}${answersHtml(g, { clickable: "data-fan" })}${msg}${myLine()}`;
-      return head + helpBox(g) + q + answersHtml(g) + `<p class="cc-sub">⏱ Answers are closed for fans. ${esc(g.contestant?.name || "")} is playing…</p>${myLine()}`;
+      return head + stageHelpHtml(g, { phone: true }) + q + answersHtml(g) + `<p class="cc-sub">⏱ Answers are closed for fans. ${esc(g.contestant?.name || "")} is playing…</p>${myLine()}`;
     }
-    return head + helpBox(g) + q + fanResult(g) + answersHtml(g, { mine: me.fan_answer }) +
+    return head + stageHelpHtml(g, { phone: true }) + q + fanResult(g) + answersHtml(g, { mine: me.fan_answer }) +
       (g.correct === null ? `<p class="cc-sub">Your answer: <b>${L[me.fan_answer]}</b>${vote ? " (counted in the vote)" : ""} · wait for the reveal</p>` : "") + myLine();
   }
   function paint() {
@@ -812,6 +982,11 @@ export function createGameGuest({ api, host }) {
     host.innerHTML = `<section class="cc-phone">${body()}</section>`;
     if (note) { const n = document.getElementById("ccNote"); if (n) n.value = note; }
   }
+  host.addEventListener("input", (e) => {
+    if (e.target.id !== "ccSureG") return;
+    st.sure = Number(e.target.value);
+    const o = e.target.parentElement.querySelector("output"); if (o) o.textContent = st.sure + "%";
+  });
   host.addEventListener("click", async (e) => {
     const t = e.target.closest("button"); if (!t || !st.state || st.busy) return;
     const g = st.state.game;
@@ -829,7 +1004,8 @@ export function createGameGuest({ api, host }) {
     if (a === "nofriend") { st.friendPicking = false; paint(); return; }
     if (a === "lock" && st.pick !== null) { const pick = st.pick; if (!await askConfirm("Once locked, it cannot be changed.", { title: `Final answer ${L[pick]}?`, icon: "🔒", ok: `Lock ${L[pick]}` })) return; return send({ action: "game_lock", selected: pick }); }
     if (a === "walk") { if (!await askConfirm(`You leave with ${fmt(g.banked)} CardioCoins.`, { title: "Stop and take the coins?", icon: "💰", ok: "Take the coins" })) return; return send({ action: "game_walk" }); }
-    if (a === "friendsend" && st.pick !== null) { st.friendSent[g.question.id] = true; return send({ action: "game_friend", selected: st.pick, note: document.getElementById("ccNote")?.value || "" }); }
+    if (a === "accept") { st.accepted[g.help.at] = true; paint(); return; }
+    if (a === "friendsend" && st.pick !== null) { st.friendSent[g.question.id] = true; return send({ action: "game_friend", selected: st.pick, sure: st.sure, note: document.getElementById("ccNote")?.value || "" }); }
   });
   return {
     attach({ render }) { st.render = render; void load(); },
