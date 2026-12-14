@@ -220,21 +220,22 @@ function renderConsole() {
     const listHtml = p.display === "none" ? "" : `<section class="hlp-list"><h3>${listTitle}${listNote}</h3>${st.list?.error ? `<p class="hlp-error">${esc(st.list.error)}</p>` : rows.length ? `<ol>${rows.map((r, i) => `<li class="${!showMarks ? "" : r.is_correct === true ? "ok" : r.is_correct === false ? "no" : ""}"><b>${i + 1}</b><span>${esc(r.name)}${r.seat_number ? `<small>Seat ${String(r.seat_number).padStart(3, "0")}</small>` : ""}</span><em>${LETTERS[r.selected] || "?"}</em>${mark(r)}<time>${seconds(r.response_ms)}</time></li>`).join("")}</ol>` : `<p>${st.list ? emptyText : "Loading…"}</p>`}</section>`;
     const privateNote = st.presenter ? "" : `<p class="hlp-private">🔒 <b>Control view: only for you.</b> It shows the answer key. To share your screen or project, press <b>⛶ Presenter view</b>.</p>`;
     const running = remainingMs(p) !== null;
+    const btn = (attrs, icon, label) => `<button ${attrs} title="${label}" aria-label="${label}"><i aria-hidden="true">${icon}</i><span>${label}</span></button>`;
     const timerButtons = p.status !== "open" ? "" : running
-      ? `<button data-timer-op="add" class="ghost">⏱ +15 s</button><button data-timer-op="stop" class="ghost">⏹ Stop timer</button>`
-      : `<button data-timer-op="start" class="ghost">⏱ Start ${p.time_limit || 30} s timer</button>`;
+      ? btn('data-timer-op="add" class="ghost"', "+15", "Add 15 seconds") + btn('data-timer-op="stop" class="ghost"', "⏲", "Stop timer")
+      : btn('data-timer-op="start" class="ghost"', "⏱", `Start ${p.time_limit || 30} s timer`);
     live.innerHTML = `${privateNote}<div class="hlp-live-head"><span class="hlp-kicker">${p.status === "open" ? '<i class="hlp-dot"></i> ANSWERS OPEN' : "ANSWERS CLOSED"} · ${cfg.sessionWord} ${p.session_number}</span>${cfg.joinHtml ? cfg.joinHtml(st.presenter) : ""}${timerHtml(p)}<div class="hlp-count" aria-live="polite"><strong>${p.responders}</strong><span>responded</span></div></div>
       <h2 class="hlp-question">${esc(p.question)}</h2>${image(p)}<div class="hlp-live-body">${bars(p, { showKeyHint: !st.presenter })}${listHtml}</div>
       <div class="hlp-controls">
-        ${p.status === "open" ? `<button data-op="close">⏸ Stop answers</button>` : `<button data-op="open" class="ghost">▶ Reopen answers</button>`}
-        <button data-op="results" class="${p.reveal !== "none" ? "on" : ""}">📊 Show results %</button>
-        <button data-op="answer" class="${p.reveal === "answer" ? "on" : ""}" ${p.has_correct ? "" : 'disabled title="No correct answer set"'}>✅ Show correct answer</button>
-        ${p.reveal !== "none" ? `<button data-op="hide" class="ghost">Hide results</button>` : ""}
-        <button data-display="fast" class="${p.display === "fast" ? "on" : ""}">🏆 Winner</button>
-        <button data-display="all" class="${p.display === "all" ? "on" : ""}">👥 All responders</button>
-        <button data-display="correct" class="${p.display === "correct" ? "on" : ""}" ${p.has_correct ? "" : "disabled"}>✓ All correct</button>
+        ${p.status === "open" ? btn('data-op="close"', "⏸", "Stop answers") : btn('data-op="open" class="ghost"', "▶", "Reopen answers")}
+        ${btn(`data-op="results" class="${p.reveal !== "none" ? "on" : ""}"`, "📊", "Show results %")}
+        ${btn(`data-op="answer" class="${p.reveal === "answer" ? "on" : ""}" ${p.has_correct ? "" : "disabled"}`, "✅", p.has_correct ? "Show correct answer" : "No correct answer set")}
+        ${p.reveal !== "none" ? btn('data-op="hide" class="ghost"', "🙈", "Hide results") : ""}
+        ${btn(`data-display="fast" class="${p.display === "fast" ? "on" : ""}"`, "🏆", "Winner")}
+        ${btn(`data-display="all" class="${p.display === "all" ? "on" : ""}"`, "👥", "All responders")}
+        ${btn(`data-display="correct" class="${p.display === "correct" ? "on" : ""}" ${p.has_correct ? "" : "disabled"}`, "✔️", "All correct")}
         ${timerButtons}
-        <button data-op="end" class="danger">■ End question</button>
+        ${btn('data-op="end" class="danger"', "⏹", "End question")}
       </div><p id="hlpLiveStatus" class="hlp-status" role="status"></p>`;
   }
   renderWinner();

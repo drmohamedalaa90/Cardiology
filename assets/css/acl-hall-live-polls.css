@@ -200,3 +200,41 @@ body.hlp-lock{overflow:hidden}
 @keyframes hlp-spin{to{transform:rotate(360deg)}}
 @keyframes hlp-bounce{50%{transform:translateY(-10px) scale(1.05)}}
 @media (prefers-reduced-motion:reduce){.hlp-winner,.hlp-winner-card,.hlp-trophy,.hlp-winner-rays{animation:none}.hlp-confetti{display:none}}
+
+/* Control buttons: icon + words in control view, icons only on the projector */
+.hlp-controls button i{font-style:normal;margin-right:6px}
+.hlp-console.is-presenter .hlp-controls{justify-content:center;gap:10px}
+.hlp-console.is-presenter .hlp-controls button{display:grid;place-items:center;width:52px;height:52px;min-height:0;padding:0;border-radius:50%;font-size:1.35rem}
+.hlp-console.is-presenter .hlp-controls button i{margin:0}
+.hlp-console.is-presenter .hlp-controls button span{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.hlp-console.is-presenter .hlp-controls button[data-timer-op="add"] i{font-size:.95rem;font-weight:900}
+
+/* The correct answer glows softly once revealed */
+.hlp-choice.is-correct{animation:hlp-correct-glow 1.6s ease-in-out infinite}
+@keyframes hlp-correct-glow{0%,100%{box-shadow:0 0 0 0 rgba(31,157,85,0)}50%{box-shadow:0 0 0 5px rgba(31,157,85,.28),0 0 22px rgba(31,157,85,.45)}}
+
+/* Projector: quiz-show stage (spotlight, silver-edged answer panels, orange letters) */
+.hlp-console.is-presenter{background:radial-gradient(ellipse at 50% 18%,#2a3fb8 0%,#101a72 38%,#060a3c 70%,#02031a 100%);color:#fff}
+.hlp-console.is-presenter .hlp-console-head{border-color:rgba(160,175,235,.25);background:rgba(2,4,30,.45)}
+.hlp-console.is-presenter .hlp-live{border:0;background:transparent;box-shadow:none}
+.hlp-console.is-presenter .hlp-question{position:relative;isolation:isolate;margin:16px 0 6px;padding:clamp(16px,2.4vw,30px) clamp(40px,6vw,90px);text-align:center;clip-path:polygon(4% 0,96% 0,100% 50%,96% 100%,4% 100%,0 50%);background:linear-gradient(180deg,#e9eefc,#8e9bc9 50%,#e9eefc)}
+.hlp-console.is-presenter .hlp-question::before{content:"";position:absolute;inset:3px;z-index:-1;clip-path:inherit;background:linear-gradient(180deg,#14217a,#050a3e 55%,#0d176a)}
+.hlp-console.is-presenter .hlp-choices{gap:14px}
+.hlp-console.is-presenter .hlp-choice{isolation:isolate;padding-left:clamp(26px,3vw,46px);padding-right:clamp(26px,3vw,46px);border:0;border-radius:0;clip-path:polygon(3% 0,97% 0,100% 50%,97% 100%,3% 100%,0 50%);background:linear-gradient(180deg,#e9eefc,#8e9bc9 50%,#e9eefc);color:#fff;opacity:1}
+.hlp-console.is-presenter .hlp-choice::before{content:"";position:absolute;inset:3px;z-index:-1;clip-path:inherit;background:linear-gradient(180deg,#14217a,#050a3e 55%,#0d176a)}
+.hlp-console.is-presenter .hlp-letter{display:flex;align-items:center;flex-basis:auto;width:auto;height:auto;border-radius:0;background:none;color:#ffad1f;font-size:1.05em}
+.hlp-console.is-presenter .hlp-letter::after{content:":"}
+.hlp-console.is-presenter .hlp-bar{top:3px;bottom:3px;background:linear-gradient(90deg,rgba(255,160,20,.55),rgba(255,196,70,.4))}
+.hlp-console.is-presenter .hlp-pct{color:#fff}
+.hlp-console.is-presenter .hlp-choice.is-correct{background:linear-gradient(180deg,#f2fff5,#7fdc9f 50%,#f2fff5)}
+.hlp-console.is-presenter .hlp-choice.is-correct::before{background:linear-gradient(180deg,#2fc768,#0f8a3c 55%,#25b25a)}
+.hlp-console.is-presenter .hlp-choice.is-correct .hlp-letter{background:none;color:#fff}
+.hlp-console.is-presenter .hlp-choice.is-correct .hlp-bar{background:rgba(255,255,255,.18)}
+.hlp-console.is-presenter .hlp-choice.is-correct{animation:hlp-stage-flash 1.4s ease-in-out infinite}
+@keyframes hlp-stage-flash{0%,100%{filter:brightness(1)}50%{filter:brightness(1.28) drop-shadow(0 0 14px rgba(80,230,130,.7))}}
+.hlp-console.is-presenter .hlp-choice.is-wrong{opacity:.5}
+.hlp-console.is-presenter .hlp-tick{background:#fff;color:#0f8a3c}
+.hlp-console.is-presenter .hlp-count{background:linear-gradient(180deg,#ffcf5a,#e0a21a);color:#1a1200;box-shadow:0 0 24px rgba(255,190,60,.35)}
+.hlp-console.is-presenter .hlp-kicker{color:#ffcf5a}
+@media(min-width:1000px){.hlp-console.is-presenter .hlp-live-body:not(:has(.hlp-list)) .hlp-choices:not(:has(li:nth-child(5))){grid-template-columns:1fr 1fr;column-gap:28px}}
+@media (prefers-reduced-motion:reduce){.hlp-choice.is-correct,.hlp-console.is-presenter .hlp-choice.is-correct{animation:none}}
