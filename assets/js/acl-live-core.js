@@ -182,12 +182,12 @@ function renderConsole() {
   if (!p) {
     live.innerHTML = cfg.idleHtml ? cfg.idleHtml(st.presenter) : `<div class="hlp-empty"><span>🗳</span><strong>No question on screen</strong><p>Choose a prepared question or write a new one, then press <b>Send</b>. It appears on every member's screen at once.</p></div>`;
   } else {
-    const listTitle = { fast: "⚡ Fastest responders", all: "👥 All responders", correct: "✓ All correct answers" }[p.display];
+    const listTitle = { fast: st.list && !st.list.has_correct ? "⚡ Fastest responders" : "⚡ Fastest correct answers", all: "👥 All responders", correct: "✓ All correct answers" }[p.display];
     const rows = st.list?.rows || [];
     // On the projector, right/wrong marks wait until the answer is revealed; the admin's control view always shows them.
     const showMarks = !st.presenter || p.reveal === "answer";
-    const listNote = !st.list ? "" : p.display === "fast" && st.list.fallback ? (showMarks ? " <small>(nobody chose the correct answer, fastest overall)</small>" : "") : p.display === "fast" && !st.list.has_correct ? " <small>(no answer key, all responders)</small>" : "";
-    const emptyText = !p.responders ? "No answers yet." : (p.display === "correct" || p.display === "fast") && showMarks ? "Nobody chose the correct answer." : "No answers yet.";
+    const listNote = st.list && p.display === "fast" && !st.list.has_correct ? " <small>(no answer key, all responders)</small>" : "";
+    const emptyText = !p.responders ? "No answers yet." : (p.display === "correct" || p.display === "fast") && st.list?.has_correct !== false ? "Nobody chose the correct answer." : "No answers yet.";
     const mark = (r) => !showMarks ? "<i></i>" : r.is_correct === true ? '<i class="hlp-mark ok" title="Correct">✓</i>' : r.is_correct === false ? '<i class="hlp-mark no" title="Wrong">✗</i>' : "<i></i>";
     const listHtml = p.display === "none" ? "" : `<section class="hlp-list"><h3>${listTitle}${listNote}</h3>${st.list?.error ? `<p class="hlp-error">${esc(st.list.error)}</p>` : rows.length ? `<ol>${rows.map((r, i) => `<li class="${!showMarks ? "" : r.is_correct === true ? "ok" : r.is_correct === false ? "no" : ""}"><b>${i + 1}</b><span>${esc(r.name)}${r.seat_number ? `<small>Seat ${String(r.seat_number).padStart(3, "0")}</small>` : ""}</span><em>${LETTERS[r.selected] || "?"}</em>${mark(r)}<time>${seconds(r.response_ms)}</time></li>`).join("")}</ol>` : `<p>${st.list ? emptyText : "Loading…"}</p>`}</section>`;
     live.innerHTML = `<div class="hlp-live-head"><span class="hlp-kicker">${p.status === "open" ? '<i class="hlp-dot"></i> ANSWERS OPEN' : "ANSWERS CLOSED"} · ${cfg.sessionWord} ${p.session_number}</span><div class="hlp-count" aria-live="polite"><strong>${p.responders}</strong><span>responded</span></div></div>
@@ -235,7 +235,7 @@ function editorHtml(q) {
   const options = q.options?.length ? q.options : ["", "", "", ""];
   const key = q.correct?.length ? Number(q.correct[0]) : -1;
   return `<form id="hlpForm" class="hlp-form"><h3>${q.id ? "Edit question" : "New question · " + cfg.sessionWord.charAt(0) + cfg.sessionWord.slice(1).toLowerCase() + " " + st.session}</h3>
-    <label>Question<textarea id="hlpQ" rows="3" maxlength="600" required>${esc(q.question || "")}</textarea></label>
+    <label>Question<textarea id="hlpQ" rows="3" maxlength="600" required placeholder="Type, or paste a whole question: first line the question, then one choice per line. Mark the correct one with * or add a line like Answer: B">${esc(q.question || "")}</textarea></label>
     <div class="hlp-img-row"><label class="hlp-upload">📷 ${q.image_url ? "Change image" : "Add image"}<input id="hlpImg" type="file" accept="image/jpeg,image/png,image/webp" hidden></label>${q.image_url ? `<img src="${esc(q.image_url)}" alt=""><button type="button" id="hlpImgRemove" class="ghost">Remove image</button>` : ""}<span id="hlpImgStatus" class="hlp-status"></span></div>
     <fieldset><legend>Choices · tick the correct one</legend><div id="hlpOpts">${options.map((o, i) => optionRow(o, i, key === i)).join("")}</div>
       <button type="button" id="hlpAddOpt" class="ghost" ${options.length >= 6 ? "hidden" : ""}>+ Add choice</button>
@@ -244,6 +244,61 @@ function editorHtml(q) {
     <p id="hlpFormStatus" class="hlp-status" role="status"></p></form>`;
 }
 const optionRow = (value, i, checked) => `<div class="hlp-opt"><label class="hlp-key" title="Correct answer"><input type="radio" name="hlpKey" value="${i}" ${checked ? "checked" : ""}><b>${LETTERS[i]}</b></label><input type="text" maxlength="200" value="${esc(value)}" placeholder="Choice ${LETTERS[i]}" aria-label="Choice ${LETTERS[i]}"><button type="button" class="hlp-opt-x" data-remove-opt aria-label="Remove choice ${LETTERS[i]}">×</button></div>`;
+
+/* Smart paste: turn pasted lines into a question, its choices and the correct answer.
+   First line(s) = question; then one choice per line ("A) …", "b. …", "1- …", "• …" or plain lines).
+   Correct answer: a choice marked with * ✓ ✔ ✅ or "(correct)", or a line such as "Answer: B". */
+const CORRECT_MARK = /(^\s*[*✓✔✅]\s*|\s*[*✓✔✅]\s*$|\s*[([]\s*(correct|right|true|key)\s*[)\]]\s*$)/i;
+export function parsePastedQuestion(text, { withQuestion = true } = {}) {
+  let lines = String(text || "").replace(/\r/g, "").split("\n").map((l) => l.replace(/\s+/g, " ").trim()).filter(Boolean);
+  let key = -1;
+  const answerRe = /^(?:correct\s+answer|answer|ans|key|correct)\s*(?:is)?\s*[:=\-–]?\s*\(?([A-Fa-f]|[1-6])\)?(?:[\s.)].*)?$/i;
+  lines = lines.filter((l) => {
+    const m = l.match(answerRe);
+    if (!m) return true;
+    key = /\d/.test(m[1]) ? Number(m[1]) - 1 : m[1].toUpperCase().charCodeAt(0) - 65;
+    return false;
+  });
+  const choiceRe = /^(?:\(?([A-Fa-f])[).:\-–]\s*|\(?([1-6])[).:\-–]\s*|[-•▪●◦–]\s+)(.+)$/;
+  const isChoice = (l) => choiceRe.test(l.replace(CORRECT_MARK, "").trim()) || choiceRe.test(l);
+  let questionLines = [], choiceLines = lines;
+  if (withQuestion) {
+    const first = lines.findIndex((l, i) => i > 0 && isChoice(l));
+    const cut = first > 0 ? first : 1;
+    questionLines = lines.slice(0, cut);
+    choiceLines = lines.slice(cut);
+  }
+  // "* text" on every choice line is a bullet list, not a correct-answer mark.
+  if (choiceLines.length > 1 && choiceLines.every((l) => /^\*\s/.test(l))) choiceLines = choiceLines.map((l) => l.replace(/^\*\s+/, ""));
+  const options = [];
+  choiceLines.forEach((raw) => {
+    let l = raw, marked = false;
+    if (CORRECT_MARK.test(l)) { marked = true; l = l.replace(CORRECT_MARK, "").trim(); }
+    const m = l.match(choiceRe);
+    if (m) l = m[3].trim();
+    if (CORRECT_MARK.test(l)) { marked = true; l = l.replace(CORRECT_MARK, "").trim(); }
+    if (!l) return;
+    if (marked && key < 0) key = options.length;
+    options.push(l.slice(0, 200));
+  });
+  const question = questionLines.join(" ").replace(/^(?:q(?:uestion)?\s*\d*\s*[:.)\-–]|\d+\s*[.)\-–])\s*/i, "").trim().slice(0, 600);
+  const extra = Math.max(0, options.length - 6);
+  const kept = options.slice(0, 6);
+  return { question, options: kept, key: key >= 0 && key < kept.length ? key : -1, dropped: extra };
+}
+function fillFromPaste(parsed, startRow = 0) {
+  if (parsed.question !== undefined && parsed.question !== null && startRow < 0) $("hlpQ").value = parsed.question;
+  const current = [...document.querySelectorAll("#hlpOpts .hlp-opt input[type=text]")].map((x) => x.value);
+  const from = Math.max(0, startRow);
+  const merged = current.slice(0, from).concat(parsed.options).slice(0, 6);
+  while (merged.length < 2) merged.push("");
+  const key = parsed.key >= 0 ? from + parsed.key : -1;
+  $("hlpOpts").innerHTML = merged.map((o, i) => optionRow(o, i, key === i)).join("");
+  if (key < 0) document.querySelectorAll('input[name="hlpKey"]').forEach((r) => { r.checked = false; });
+  renumberOptions();
+  const status = $("hlpFormStatus");
+  if (status) status.textContent = `Pasted ${startRow < 0 ? "the question and " : ""}${parsed.options.length} choice${parsed.options.length === 1 ? "" : "s"}${parsed.key >= 0 ? `, correct answer ${LETTERS[key]}` : " · tick the correct answer (or choose opinion question)"}${parsed.dropped ? ` · ${parsed.dropped} extra line(s) skipped (6 choices max)` : ""}. Check, then save.`;
+}
 
 function collectForm() {
   const rows = [...document.querySelectorAll("#hlpOpts .hlp-opt")];
@@ -362,6 +417,21 @@ function bindEvents() {
       t.disabled = false;
       if (t.dataset.op || t.dataset.display) liveStatus(err.message); else bankStatus(err.message);
     }
+  });
+  // Smart paste into the question box (whole question) or a choice box (several choices).
+  $("hlpConsole").addEventListener("paste", (e) => {
+    const target = e.target;
+    const inQuestion = target.id === "hlpQ";
+    const optRow = target.closest?.("#hlpOpts .hlp-opt");
+    if (!inQuestion && !optRow) return;
+    const text = e.clipboardData?.getData("text/plain") || "";
+    const lineCount = text.split(/\r?\n/).filter((l) => l.trim()).length;
+    if (lineCount < 2) return; // one line: normal paste
+    const parsed = parsePastedQuestion(text, { withQuestion: inQuestion });
+    if (inQuestion && parsed.options.length < 2) return; // not a question with choices: normal paste
+    e.preventDefault();
+    if (inQuestion) fillFromPaste(parsed, -1);
+    else fillFromPaste(parsed, [...$("hlpOpts").children].indexOf(optRow));
   });
   $("hlpConsole").addEventListener("change", async (e) => {
     if (e.target.id !== "hlpImg" || !e.target.files[0]) return;

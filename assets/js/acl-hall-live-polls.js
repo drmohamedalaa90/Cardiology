@@ -1,7 +1,7 @@
 // Live questions in the Visitors' Hall of a special course (members sign in with ACL).
 // The engine is shared with public live events: see acl-live-core.js.
 import { supabaseClient } from "./supabase-client.js";
-import { startLive } from "./acl-live-core.js?v=20261214b";
+import { startLive } from "./acl-live-core.js?v=20261214c";
 
 const API = "https://acl-neon-api.drmohamedalaa90.workers.dev";
 const courseId = new URLSearchParams(location.search).get("course") || "";

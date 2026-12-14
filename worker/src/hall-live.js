@@ -133,10 +133,9 @@ export async function livePollCore({ request, url, sql, env, origin, reply, body
         LEFT JOIN public.special_course_seats s ON s.module_id = ${moduleId} AND s.user_id = r.user_id
         WHERE r.poll_id = ${poll.id} AND (${!correctOnly} OR r.is_correct)
         ORDER BY r.response_ms, r.responded_at LIMIT ${LIST_KINDS[list]}`;
-      let rows = await listRows(onlyCorrect), fallback = false;
-      // Nobody chose the correct answer: "Fastest" still shows who answered first.
-      if (list === "fast" && onlyCorrect && !rows.length) { rows = await listRows(false); fallback = rows.length > 0; }
-      return reply({ list, has_correct: hasCorrect, fallback, rows }, 200, origin);
+      // "Fastest" lists only correct answers when the question has a key; nobody right means an empty list.
+      const rows = await listRows(onlyCorrect);
+      return reply({ list, has_correct: hasCorrect, rows }, 200, origin);
     }
     if (url.searchParams.get("bank")) {
       if (!admin) return adminOnly();
