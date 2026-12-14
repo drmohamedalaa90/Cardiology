@@ -324,7 +324,7 @@ export class HallLive extends DurableObject {
       const last = await this.ctx.storage.get("last");
       server.send(JSON.stringify(stamp(last || { kind: "state", poll: null })));
       const game = await this.ctx.storage.get("game");
-      if (game) server.send(JSON.stringify({ kind: "game", game }));
+      if (game) server.send(JSON.stringify({ kind: "game", game, now: Date.now() }));
       return new Response(null, { status: 101, webSocket: client });
     }
     if (request.method === "POST" && url.pathname === "/broadcast") {
@@ -332,7 +332,7 @@ export class HallLive extends DurableObject {
       if (message.kind === "game") {
         // CardioCoin Challenge state: stored apart from the live question and sent at once.
         if (message.game) await this.ctx.storage.put("game", message.game); else await this.ctx.storage.delete("game");
-        const text = JSON.stringify({ kind: "game", game: message.game ?? null });
+        const text = JSON.stringify({ kind: "game", game: message.game ?? null, now: Date.now() });
         for (const ws of this.ctx.getWebSockets()) { try { ws.send(text); } catch {} }
         return new Response("ok");
       }

@@ -37,7 +37,7 @@ async function connect() {
       if (e.data === "pong") return;
       let m; try { m = JSON.parse(e.data); } catch { return; }
       if (m.kind === "state") void onLiveState(m.poll);
-      else if (m.kind === "game") cfg.onGame?.(m.game);
+      else if (m.kind === "game") cfg.onGame?.(m.game, m.now);
     };
     socket.onclose = () => {
       if (ws !== socket) return;

@@ -220,3 +220,64 @@
 .cc-pctl{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:14px;opacity:.55;transition:opacity .2s}
 .cc-pctl:hover,.cc-pctl:focus-within{opacity:1}
 .cc-pctl button{min-height:38px;padding:6px 14px;border:1px solid rgba(185,196,234,.5);border-radius:999px;background:rgba(255,255,255,.08);color:#e8eef6;font:inherit;font-size:.85rem;font-weight:800;cursor:pointer}
+
+/* CardioCoin: episodes, fans, timers, star bank */
+.cc-clock{display:inline-flex;align-items:center;gap:4px;margin-left:6px;padding:2px 10px;border-radius:999px;background:rgba(255,207,90,.18);border:1px solid rgba(255,207,90,.55);color:#ffcf5a;font-weight:900;font-variant-numeric:tabular-nums;letter-spacing:0}
+.cc-clock.is-low{background:#c62f3a;border-color:#ff8a8a;color:#fff;animation:cc-pulse 1s ease-in-out infinite}
+@keyframes cc-pulse{50%{transform:scale(1.08)}}
+@media (prefers-reduced-motion:reduce){.cc-clock.is-low{animation:none}}
+.cc-ctl .cc-clock,.cc-step .cc-clock{background:#fff1c7;border-color:#d7ac36;color:#6b4a00}
+.cc-ctl .cc-clock.is-low{background:#c62f3a;color:#fff}
+.cc-stars{color:#ffcf5a;letter-spacing:.05em;white-space:nowrap}
+.cc-stars i{font-style:normal;color:rgba(185,196,234,.35)}
+.cc-step .cc-stars,.cc-editor .cc-stars{color:#d18c00}
+.cc-step .cc-stars i{color:#e6d9b8}
+.cc-fans{margin:12px 0 0;text-align:center;color:#d7def7;font-weight:800;font-size:clamp(.95rem,1.6vw,1.25rem)}
+.cc-me{margin:12px 0 0;padding:8px 12px;border-radius:12px;background:rgba(255,207,90,.14);border:1px solid rgba(255,207,90,.45);text-align:center;font-weight:850;color:#ffe9a8}
+.cc-miss{margin:12px 0;padding:12px;border-radius:12px;background:rgba(198,47,58,.2);border:1px solid #e0484f;text-align:center;font-weight:850}
+.cc-answers .hlp-choice.is-mine::after{content:"YOU";position:absolute;right:clamp(26px,3vw,46px);top:50%;transform:translateY(-50%);padding:2px 7px;border-radius:999px;background:#ffcf5a;color:#1a1200;font-size:.62rem;font-weight:950;letter-spacing:.08em}
+.cc-results{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:clamp(14px,2.4vw,34px);align-items:start}
+.cc-results h3,.cc-mini h3{margin:0 0 10px;color:#ffcf5a;font-size:clamp(1rem,1.8vw,1.4rem);text-align:center}
+.cc-standings{display:grid;gap:8px;margin:0;padding:0;list-style:none}
+.cc-standings li{display:flex;align-items:center;gap:12px;padding:10px 16px;border:1px solid rgba(185,196,234,.35);border-radius:14px;background:rgba(5,10,62,.7);font-size:clamp(1rem,1.7vw,1.35rem);font-weight:800}
+.cc-standings li b{display:grid;place-items:center;width:1.8em;height:1.8em;border-radius:50%;background:rgba(185,196,234,.18);flex:none}
+.cc-standings li span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.cc-standings li small{color:#b9c4ea;font-size:.7em}
+.cc-standings li strong{display:flex;align-items:center;gap:6px;color:#ffcf5a}
+.cc-standings li strong .cc-coin{width:1.3em;height:1.3em;filter:none}
+.cc-standings li.is-top{border-color:#ffcf5a;background:linear-gradient(90deg,rgba(255,181,46,.3),rgba(5,10,62,.7))}
+.cc-mini{max-width:520px;margin:16px auto 0}
+.cc-mini .cc-standings li{padding:6px 12px;font-size:.95rem}
+.cc-podium{display:grid;grid-template-columns:repeat(3,1fr);align-items:end;gap:10px;max-width:520px;margin:0 auto}
+.cc-podium>div{display:grid;justify-items:center;gap:4px;padding:12px 6px;border-radius:14px 14px 4px 4px;background:linear-gradient(180deg,#2b45c9,#0b1460);border:2px solid #b9c4ea;text-align:center;animation:hlp-pop .6s cubic-bezier(.2,1.4,.4,1) both}
+.cc-podium span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:900;font-size:clamp(.9rem,1.6vw,1.25rem)}
+.cc-podium em{font-style:normal;color:#ffcf5a;font-weight:850}
+.cc-podium b{font-size:clamp(1.8rem,3.6vw,3rem);line-height:1}
+.cc-podium .cc-step-1{min-height:190px;border-color:#ffcf5a;background:linear-gradient(180deg,#ffb52e,#9a5a00);animation-delay:.5s}
+.cc-podium .cc-step-2{min-height:150px;animation-delay:.25s}
+.cc-podium .cc-step-3{min-height:120px}
+@media (prefers-reduced-motion:reduce){.cc-podium>div{animation:none}}
+.cc-fanlist{display:grid;gap:4px;max-width:520px;margin:10px auto 0;padding:0 0 0 2em}
+.cc-fanlist li span{margin-right:8px}
+.cc-fanlist li em{font-style:normal;color:#ffcf5a}
+.cc-phone .cc-results{grid-template-columns:1fr}
+.cc-phone .cc-podium .cc-step-1{min-height:130px}.cc-phone .cc-podium .cc-step-2{min-height:105px}.cc-phone .cc-podium .cc-step-3{min-height:85px}
+.cc-phone .cc-standings li{font-size:.95rem;padding:8px 12px}
+/* host controls */
+.cc-link{min-height:0!important;padding:0 4px!important;border:0!important;background:none!important;color:#0b5cad!important;text-decoration:underline;font-size:.85rem!important}
+.cc-timers{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;align-items:end}
+.cc-timer{display:grid;gap:2px;font-weight:850;font-size:.85rem}
+.cc-timer input{min-height:38px;padding:4px 8px;border:1px solid #d9bd6c;border-radius:10px;font:inherit;font-size:1rem}
+.cc-timer small{color:#6b5a35;font-weight:600}
+.cc-chips{display:flex;flex-wrap:wrap;gap:6px}
+.cc-chip{display:inline-flex;gap:6px;padding:4px 10px;border-radius:999px;background:#eef6ea;border:1px solid #8cc47a;font-weight:800;font-size:.85rem}
+.cc-chip b{color:#8a5d08}
+.cc-chip.is-low{background:#fff0ef;border-color:#e0a09c}
+.cc-add{display:grid;gap:8px;padding:12px;border:1px dashed #d7ac36;border-radius:14px;background:#fffdf5}
+.cc-starpick{display:flex;flex-wrap:wrap;gap:6px}
+.cc-starpick button{min-height:38px;padding:4px 10px;border:1px solid #d9bd6c;border-radius:999px;background:#fff;color:#8a5d08;font:inherit;font-weight:900;cursor:pointer}
+.cc-starpick button.on{background:#082f57;border-color:#082f57;color:#ffcf5a}
+.cc-add textarea{width:100%;padding:10px;border:1px solid #d9bd6c;border-radius:10px;font:inherit;font-size:.9rem}
+.cc-lv summary{cursor:pointer;padding:6px 0;font-weight:900;color:#8a5d08}
+.cc-editor .hlp-q.is-used{opacity:.55}
+.cc-podium .cc-step-1 em{color:#2a1600}.cc-podium .cc-step-1 span{color:#fff;text-shadow:0 1px 2px rgba(0,0,0,.35)}

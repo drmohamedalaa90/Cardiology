@@ -1,6 +1,6 @@
 // Public live event page: guests join with their name (no ACL account, no login page).
-import { startLive } from "./acl-live-core.js?v=20261215g";
-import { createGameGuest } from "./acl-live-game.js?v=20261215g";
+import { startLive } from "./acl-live-core.js?v=20261215h";
+import { createGameGuest } from "./acl-live-game.js?v=20261215h";
 
 const API = "https://acl-neon-api.drmohamedalaa90.workers.dev";
 const main = document.getElementById("lpMain");
@@ -95,7 +95,7 @@ async function start() {
     location.reload();
   });
   const live = await startLive({ api, key: "event-" + eventInfo.id, mode: "page", memberHost: host, waitingHtml, sessionWord: "LECTURE", mediaToken: async () => "",
-    onGame: (g) => game.onGame(g), memberOverride: () => game.memberOverride() });
+    onGame: (g, now) => game.onGame(g, now), memberOverride: () => game.memberOverride() });
   game.attach({ render: () => live.render() });
   // If the live connection drops, keep the game fresh by asking now and then.
   setInterval(() => { if (document.visibilityState === "visible" && !live.isLive()) void game.refresh(); }, 6000);
