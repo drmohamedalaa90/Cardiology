@@ -8,6 +8,8 @@ import { DurableObject } from "cloudflare:workers";
 import { SignJWT, jwtVerify } from "jose";
 
 const MODULE_RE = /^basic-special-[a-z0-9-]{20,80}$/;
+// Live channels: a special course, or a public live event ("event-<uuid>").
+const SCOPE_RE = /^(basic-special-[a-z0-9-]{20,80}|event-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const IMAGE_RE = /^https:\/\/pub-[a-z0-9]+\.r2\.dev\/uploads\/[A-Za-z0-9/_.-]+$/;
 const LIST_KINDS = { fast: 10, all: 500, correct: 500 };
@@ -67,7 +69,7 @@ export async function handleHallSocket(request, env, url, allowedOrigins) {
   if ((request.headers.get("Upgrade") || "").toLowerCase() !== "websocket") return new Response("Expected WebSocket", { status: 426 });
   if (!allowedOrigins.has(request.headers.get("Origin") || "")) return new Response("Forbidden", { status: 403 });
   const moduleId = url.searchParams.get("module") || "", ticket = url.searchParams.get("ticket") || "";
-  if (!MODULE_RE.test(moduleId) || !env.HALL_LIVE || !env.AUTH_SESSION_SECRET) return new Response("Bad request", { status: 400 });
+  if (!SCOPE_RE.test(moduleId) || !env.HALL_LIVE || !env.AUTH_SESSION_SECRET) return new Response("Bad request", { status: 400 });
   try {
     const { payload } = await jwtVerify(ticket, ticketKey(env), { issuer: "acl-neon-api", audience: "acl-hall-live", algorithms: ["HS256"] });
     if (payload.mod !== moduleId) throw new Error("wrong course");
@@ -95,7 +97,19 @@ export async function handleHallPoll({ request, url, sql, links, env, origin, re
     [seat] = await sql`SELECT seat_number FROM public.special_course_seats WHERE module_id = ${moduleId} AND user_id = ${userId}`;
     if (!seat) return reply({ error: "not_enrolled", message: "Unlock this course first to join the live questions." }, 403, origin);
   }
-  const adminOnly = () => reply({ error: "admin_required", message: "Only the course admin can do this." }, 403, origin);
+  return livePollCore({
+    request, url, sql, env, origin, reply, body, moduleId, admin, userId,
+    sessions: () => sql`
+        SELECT (payload->>'session_number')::int AS session_number, payload->>'title' AS title
+        FROM public.special_course_sessions WHERE payload->>'module_id' = ${moduleId}
+        ORDER BY coalesce((payload->>'display_order')::int, (payload->>'session_number')::int)`
+  });
+}
+
+// Everything after "who is calling": shared by course halls and public live events.
+// moduleId is the channel (course id or "event-<uuid>"); userId is a profile id or a guest id.
+export async function livePollCore({ request, url, sql, env, origin, reply, body, moduleId, admin, userId, sessions, extra = {} }) {
+  const adminOnly = () => reply({ error: "admin_required", message: "Only the admin can do this." }, 403, origin);
   const pollOfCourse = async (id) => {
     if (!UUID_RE.test(String(id || ""))) return null;
     const [p] = await sql`SELECT * FROM public.hall_polls WHERE id = ${id} AND module_id = ${moduleId}`;
@@ -112,9 +126,10 @@ export async function handleHallPoll({ request, url, sql, links, env, origin, re
       const hasCorrect = Array.isArray(poll.correct) && poll.correct.length > 0;
       const onlyCorrect = list === "correct" || (list === "fast" && hasCorrect);
       const rows = await sql`
-        SELECT r.selected, r.is_correct, r.response_ms, coalesce(nullif(p.payload->>'full_name', ''), 'ACL member') AS name, s.seat_number
+        SELECT r.selected, r.is_correct, r.response_ms, coalesce(nullif(g.name, ''), nullif(p.payload->>'full_name', ''), 'Participant') AS name, s.seat_number
         FROM public.hall_poll_responses r
         LEFT JOIN public.profiles p ON p.id = r.user_id
+        LEFT JOIN public.live_event_guests g ON g.guest_id::text = r.user_id
         LEFT JOIN public.special_course_seats s ON s.module_id = ${moduleId} AND s.user_id = r.user_id
         WHERE r.poll_id = ${poll.id} AND (${!onlyCorrect} OR r.is_correct)
         ORDER BY r.response_ms, r.responded_at LIMIT ${LIST_KINDS[list]}`;
@@ -122,17 +137,14 @@ export async function handleHallPoll({ request, url, sql, links, env, origin, re
     }
     if (url.searchParams.get("bank")) {
       if (!admin) return adminOnly();
-      const sessions = await sql`
-        SELECT (payload->>'session_number')::int AS session_number, payload->>'title' AS title
-        FROM public.special_course_sessions WHERE payload->>'module_id' = ${moduleId}
-        ORDER BY coalesce((payload->>'display_order')::int, (payload->>'session_number')::int)`;
+      const sessionList = await sessions();
       const polls = await sql`
         SELECT p.id, p.session_number, p.question, p.options, p.correct, p.image_url, p.status, p.reveal, p.is_current, p.display_order,
           (SELECT count(*)::int FROM public.hall_poll_responses r WHERE r.poll_id = p.id) AS responders,
           (SELECT count(*)::int FROM public.hall_poll_responses r WHERE r.poll_id = p.id AND r.is_correct) AS correct_count
         FROM public.hall_polls p WHERE p.module_id = ${moduleId}
         ORDER BY p.session_number, p.display_order, p.created_at`;
-      return reply({ sessions, polls }, 200, origin);
+      return reply({ sessions: sessionList, polls, ...extra }, 200, origin);
     }
     const poll = await currentPoll(sql, moduleId);
     let me = null;
@@ -140,7 +152,7 @@ export async function handleHallPoll({ request, url, sql, links, env, origin, re
       const [r] = await sql`SELECT selected, response_ms FROM public.hall_poll_responses WHERE poll_id = ${poll.id} AND user_id = ${userId}`;
       if (r) me = { selected: r.selected, response_ms: r.response_ms };
     }
-    return reply({ admin, poll: publicPoll(poll), me, key: admin && poll ? poll.correct : undefined }, 200, origin);
+    return reply({ admin, poll: publicPoll(poll), me, key: admin && poll ? poll.correct : undefined, ...extra }, 200, origin);
   }
 
   const action = String(body.action || "");
@@ -152,7 +164,7 @@ export async function handleHallPoll({ request, url, sql, links, env, origin, re
   }
 
   if (action === "answer") {
-    if (admin) return reply({ error: "admins_do_not_answer", message: "Admins run the question; members answer it." }, 400, origin);
+    if (admin) return reply({ error: "admins_do_not_answer", message: "Admins run the question; participants answer it." }, 400, origin);
     const poll = await pollOfCourse(body.poll_id);
     if (!poll || !poll.is_current) return reply({ error: "question_not_live", message: "This question is no longer on screen." }, 409, origin);
     if (poll.status !== "open") return reply({ error: "answers_closed", message: "Answers are closed for this question." }, 409, origin);
@@ -329,4 +341,102 @@ export class HallLive extends DurableObject {
   }
 
   webSocketError() {}
+}
+
+/* ---------------- Public live events (guests join with a name, no ACL login) ---------------- */
+const CODE_RE = /^[A-Z2-9]{6}$/;
+const CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const GUEST_LIMIT = 2000;
+const eventSessions = () => Array.from({ length: 10 }, (_, i) => ({ session_number: i + 1, title: "Part " + (i + 1) }));
+const publicEvent = (e) => e && { id: e.id, code: e.code, title: e.title, is_open: e.is_open };
+
+async function guestFromRequest(request, env, sql, event) {
+  const match = (request.headers.get("Authorization") || "").match(/^Bearer\s+(.+)$/);
+  if (!match || !env.AUTH_SESSION_SECRET) return null;
+  try {
+    const { payload } = await jwtVerify(match[1], ticketKey(env), { issuer: "acl-neon-api", audience: "acl-live-guest", algorithms: ["HS256"] });
+    if (payload.ev !== event.id || !UUID_RE.test(String(payload.sub || ""))) return null;
+    const [g] = await sql`SELECT guest_id::text AS id, name FROM public.live_event_guests WHERE guest_id = ${payload.sub} AND event_id = ${event.id}`;
+    return g || null;
+  } catch {
+    return null;
+  }
+}
+
+// /public/live-event — no ACL account needed. GET ?code=  ·  POST join / answer / ticket.
+export async function handleEventPublic({ request, url, sql, env, origin, reply }) {
+  let body = {};
+  if (request.method === "POST") {
+    if (Number(request.headers.get("content-length") || "0") > 4096) return reply({ error: "invalid_request" }, 413, origin);
+    try { body = await request.json(); } catch { return reply({ error: "invalid_json" }, 400, origin); }
+  }
+  const code = String((request.method === "GET" ? url.searchParams.get("code") : body.code) || "").trim().toUpperCase();
+  if (!CODE_RE.test(code)) return reply({ error: "invalid_code", message: "Check the event code." }, 400, origin);
+  const [event] = await sql`SELECT id::text AS id, code, title, is_open FROM public.live_events WHERE code = ${code}`;
+  if (!event) return reply({ error: "event_not_found", message: "No live event has this code." }, 404, origin);
+  if (body.action === "join") {
+    if (!event.is_open) return reply({ error: "event_closed", message: "This event is closed." }, 403, origin);
+    const name = cleanText(body.name, 40);
+    if (name.length < 2) return reply({ error: "name_required", message: "Write your name (at least 2 letters)." }, 400, origin);
+    const [{ n }] = await sql`SELECT count(*)::int AS n FROM public.live_event_guests WHERE event_id = ${event.id}`;
+    if (n >= GUEST_LIMIT) return reply({ error: "event_full", message: "This event is full." }, 403, origin);
+    const [g] = await sql`INSERT INTO public.live_event_guests (event_id, name) VALUES (${event.id}, ${name}) RETURNING guest_id::text AS id`;
+    const token = await new SignJWT({ ev: event.id }).setProtectedHeader({ alg: "HS256" }).setSubject(g.id)
+      .setIssuer("acl-neon-api").setAudience("acl-live-guest").setIssuedAt().setExpirationTime("2d").sign(ticketKey(env));
+    return reply({ ok: true, token, name, event: publicEvent(event) }, 200, origin);
+  }
+  const guest = await guestFromRequest(request, env, sql, event);
+  if (!guest) {
+    if (request.method === "GET") return reply({ event: publicEvent(event), joined: false }, 200, origin);
+    return reply({ error: "join_first", message: "Join the event with your name first." }, 401, origin);
+  }
+  if (request.method === "POST" && !["answer", "ticket"].includes(body.action)) return reply({ error: "unsupported_action" }, 400, origin);
+  return livePollCore({ request, url, sql, env, origin, reply, body, moduleId: "event-" + event.id, admin: false, userId: guest.id,
+    sessions: async () => eventSessions(), extra: { event: publicEvent(event), joined: true, name: guest.name } });
+}
+
+// /learning/live-event — the ACL admin creates events and runs their questions.
+export async function handleEventAdmin({ request, url, sql, env, origin, reply, links, isAdmin }) {
+  if (!(await isAdmin())) return reply({ error: "admin_required", message: "Only the ACL admin can manage live events." }, 403, origin);
+  let body = {};
+  if (request.method === "POST") {
+    try { body = await request.json(); } catch { return reply({ error: "invalid_json" }, 400, origin); }
+  }
+  const eventId = String((request.method === "GET" ? url.searchParams.get("event") : body.event_id) || "");
+  if (!eventId) {
+    if (request.method === "GET") {
+      const events = await sql`
+        SELECT e.id::text AS id, e.code, e.title, e.is_open, e.created_at,
+          (SELECT count(*)::int FROM public.live_event_guests g WHERE g.event_id = e.id) AS guests,
+          (SELECT count(*)::int FROM public.hall_polls p WHERE p.module_id = 'event-' || e.id::text) AS questions
+        FROM public.live_events e ORDER BY e.created_at DESC LIMIT 200`;
+      return reply({ events }, 200, origin);
+    }
+    if (body.action === "create_event") {
+      const title = cleanText(body.title, 120);
+      if (!title) return reply({ error: "title_required", message: "Give the event a title." }, 400, origin);
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const bytes = crypto.getRandomValues(new Uint8Array(6));
+        const code = Array.from(bytes, (b) => CODE_CHARS[b % CODE_CHARS.length]).join("");
+        const rows = await sql`INSERT INTO public.live_events (code, title, created_by) VALUES (${code}, ${title}, ${String(links[0].profile_id)})
+          ON CONFLICT (code) DO NOTHING RETURNING id::text AS id, code, title, is_open`;
+        if (rows.length) return reply({ ok: true, event: rows[0] }, 200, origin);
+      }
+      return reply({ error: "code_failed", message: "Please try again." }, 500, origin);
+    }
+    return reply({ error: "event_required" }, 400, origin);
+  }
+  if (!UUID_RE.test(eventId)) return reply({ error: "invalid_event" }, 400, origin);
+  const [event] = await sql`SELECT id::text AS id, code, title, is_open FROM public.live_events WHERE id = ${eventId}`;
+  if (!event) return reply({ error: "event_not_found", message: "This event no longer exists." }, 404, origin);
+  if (body.action === "update_event") {
+    const title = body.title !== undefined ? cleanText(body.title, 120) : event.title;
+    if (!title) return reply({ error: "title_required", message: "Give the event a title." }, 400, origin);
+    const isOpen = body.is_open !== undefined ? !!body.is_open : event.is_open;
+    await sql`UPDATE public.live_events SET title = ${title}, is_open = ${isOpen} WHERE id = ${event.id}`;
+    return reply({ ok: true }, 200, origin);
+  }
+  const [{ guests }] = await sql`SELECT count(*)::int AS guests FROM public.live_event_guests WHERE event_id = ${event.id}`;
+  return livePollCore({ request, url, sql, env, origin, reply, body, moduleId: "event-" + event.id, admin: true, userId: String(links[0].profile_id),
+    sessions: async () => eventSessions(), extra: { event: publicEvent(event), guests } });
 }

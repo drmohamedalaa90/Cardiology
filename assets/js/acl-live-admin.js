@@ -1,0 +1,122 @@
+// Admin page for public live events: create an event, share its link/QR, run its questions.
+import { supabaseClient } from "./supabase-client.js";
+import { startLive } from "./acl-live-core.js?v=20261214";
+
+const API = "https://acl-neon-api.drmohamedalaa90.workers.dev";
+const PUBLIC_BASE = new URL("live.html", location.href).href.split("?")[0];
+const main = document.getElementById("laMain");
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const eventParam = new URLSearchParams(location.search).get("event") || "";
+const joinLink = (code) => PUBLIC_BASE + "?e=" + code;
+
+async function tokens() {
+  const list = [];
+  for (const t of [sessionStorage.getItem("aclLegacyToken"), localStorage.getItem("aclLegacyToken")]) if (t && !list.includes(t)) list.push(t);
+  try {
+    const s = (await supabaseClient.auth.getSession())?.data?.session;
+    const t = s?.access_token || s?.accessToken;
+    if (t && !list.includes(t)) list.push(t);
+  } catch {}
+  return list;
+}
+
+async function call(method, body, query = "") {
+  const list = await tokens();
+  if (!list.length) throw Object.assign(new Error("Please sign in to ACL as the admin first."), { code: "signed_out" });
+  for (const token of list) {
+    let r;
+    try {
+      r = await fetch(API + "/learning/live-event" + (method === "GET" ? "?" + query.replace(/^&/, "") : ""), {
+        method, headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+        body: method === "POST" ? JSON.stringify(body) : undefined
+      });
+    } catch {
+      throw Object.assign(new Error("Could not connect to ACL. Check your internet connection."), { code: "offline" });
+    }
+    const data = await r.json().catch(() => ({}));
+    if (r.status === 401 || data.linked === false) continue;
+    if (!r.ok) throw Object.assign(new Error(data.message || "Something went wrong (HTTP " + r.status + ")."), { code: data.error || "http_" + r.status });
+    return data;
+  }
+  throw Object.assign(new Error("Your sign-in has expired. Please sign in to ACL again."), { code: "signed_out" });
+}
+
+function qrSvg(text) {
+  try {
+    const q = window.qrcode(0, "M");
+    q.addData(text); q.make();
+    return q.createSvgTag({ cellSize: 6, margin: 2, scalable: true, alt: "QR code to join" });
+  } catch { return ""; }
+}
+
+function showProblem(e) {
+  const signIn = e.code === "signed_out" || e.code === "admin_required";
+  main.innerHTML = `<section class="lp-card"><span class="lp-kicker">LIVE EVENTS</span><h1>${signIn ? "Admin sign-in needed" : "Something went wrong"}</h1><p>${esc(e.message)}</p>
+    ${signIn ? '<a class="lp-btn" href="neon-google-login-test.html">Sign in to ACL</a>' : '<button type="button" class="lp-btn" onclick="location.reload()">Try again</button>'}</section>`;
+}
+
+/* ---------- list of events ---------- */
+async function showList() {
+  let data;
+  try { data = await call("GET"); } catch (e) { showProblem(e); return; }
+  main.innerHTML = `<section class="lp-card lp-wide"><span class="lp-kicker">PUBLIC LIVE EVENTS</span><h1>Voting &amp; quizzes without login</h1>
+    <p>Create an event, show its QR code or link, and run questions exactly like the Visitors' Hall. Participants only type their name.</p>
+    <form id="laCreate" class="lp-form lp-inline"><label for="laTitle">New event title</label><input id="laTitle" maxlength="120" placeholder="e.g. Cardiology Day · Grand Round" required><button type="submit">+ Create event</button><p class="lp-error" role="alert"></p></form></section>
+    <section class="la-events">${data.events.length ? data.events.map((ev) => `<article class="la-event ${ev.is_open ? "" : "is-closed"}">
+      <div class="la-event-main"><small>${new Date(ev.created_at).toLocaleDateString()} · ${ev.guests} joined · ${ev.questions} questions</small><h2>${esc(ev.title)}</h2>
+      <div class="la-code"><b>${esc(ev.code)}</b><span>${esc(joinLink(ev.code))}</span></div></div>
+      <div class="la-event-actions"><a class="lp-btn" href="?event=${ev.id}">Run ▶</a><button type="button" data-copy="${esc(joinLink(ev.code))}">Copy link</button>
+      <button type="button" data-toggle="${ev.id}" data-open="${ev.is_open ? 1 : 0}">${ev.is_open ? "Close joining" : "Reopen joining"}</button></div></article>`).join("") : '<p class="lp-muted">No events yet.</p>'}</section>`;
+  document.getElementById("laCreate").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const err = e.currentTarget.querySelector(".lp-error"), button = e.currentTarget.querySelector("button");
+    button.disabled = true;
+    try {
+      const r = await call("POST", { action: "create_event", title: document.getElementById("laTitle").value });
+      location.href = "?event=" + r.event.id;
+    } catch (ex) { err.textContent = ex.message; button.disabled = false; }
+  });
+  main.querySelectorAll("[data-copy]").forEach((b) => b.addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(b.dataset.copy); b.textContent = "Copied ✓"; } catch { prompt("Copy this link:", b.dataset.copy); }
+  }));
+  main.querySelectorAll("[data-toggle]").forEach((b) => b.addEventListener("click", async () => {
+    b.disabled = true;
+    try { await call("POST", { action: "update_event", event_id: b.dataset.toggle, is_open: b.dataset.open !== "1" }); await showList(); }
+    catch (ex) { alert(ex.message); b.disabled = false; }
+  }));
+}
+
+/* ---------- run one event ---------- */
+let eventInfo = null, guests = 0;
+async function eventApi(method, body, query = "") {
+  const data = await call(method, method === "POST" ? { event_id: eventParam, ...body } : null, "event=" + encodeURIComponent(eventParam) + (query || ""));
+  if (data.event) eventInfo = data.event;
+  if (typeof data.guests === "number") guests = data.guests;
+  return data;
+}
+
+function idleHtml(presenter) {
+  if (!eventInfo) return "";
+  const link = joinLink(eventInfo.code);
+  return `<div class="lp-join-panel ${presenter ? "is-big" : ""}"><div class="lp-qr">${qrSvg(link)}</div>
+    <div class="lp-join-text"><span>JOIN ON YOUR PHONE</span><strong class="lp-join-url">${esc(link.replace(/^https?:\/\//, ""))}</strong>
+    <span>OR OPEN live.html AND TYPE THE CODE</span><b class="lp-code">${esc(eventInfo.code)}</b>
+    <p class="lp-joined"><b>${guests}</b> joined</p>${presenter ? "" : `<p class="lp-muted">${eventInfo.is_open ? "" : "Joining is closed. "}Choose a part above, prepare questions on the right, then press <b>Send</b>.</p>`}</div></div>`;
+}
+
+async function runEvent() {
+  try {
+    const live = await startLive({
+      api: eventApi, key: "event-" + eventParam, sessionWord: "PART", idleHtml,
+      mediaToken: async () => (await tokens())[0] || "",
+      onConsoleClose: () => { location.href = "live-admin.html"; },
+      headerLinks: '<a class="hlp-head-link" href="live-admin.html">All events</a>'
+    });
+    live.setTitle("🗳 " + (eventInfo?.title || "Live event"));
+    live.openConsole();
+    // Keep the joined count fresh on the waiting screen.
+    setInterval(() => { if (document.visibilityState === "visible") void live.refresh(); }, 8000);
+  } catch (e) { showProblem(e); }
+}
+
+if (eventParam) void runEvent(); else void showList();

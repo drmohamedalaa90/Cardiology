@@ -1,0 +1,430 @@
+// Shared engine for live questions, used by the Visitors' Hall (course members) and by public
+// live events (guests who join with a name, no ACL login).
+// Admin: prepare questions per session/part, send one to every screen, watch the live responder
+// count, then reveal results, the correct answer and the responder lists.
+// Participants: the question appears on their screen; they answer once.
+// Updates arrive over one WebSocket per page; if it drops, the page polls slowly until it reconnects.
+const LETTERS = "ABCDEF";
+const $ = (id) => document.getElementById(id);
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const seconds = (ms) => (Number(ms) / 1000).toFixed(1) + " s";
+
+/* cfg: { api(method, body, query), key, admin, mode: "overlay" | "page", memberHost,
+          waitingHtml(), idleHtml(presenter), mediaToken(), sessionWord, onConsoleClose(), mountAdminEntry(open) } */
+let cfg = null, liveReady = false;
+const api = (...args) => cfg.api(...args);
+const st = {
+  admin: false, poll: null, me: null, key: [], bank: null, session: null,
+  consoleOpen: false, presenter: false, editing: null, list: null, listKey: "",
+  memberOpen: false, autoKey: "", picked: null, busy: false
+};
+let ws = null, wsOpen = false, backoff = 2000, reconnectTimer = null, pingTimer = null, fallbackTimer = null;
+
+/* ---------- live connection ---------- */
+async function connect() {
+  clearTimeout(reconnectTimer);
+  if (ws && (ws.readyState === 0 || ws.readyState === 1)) return;
+  try {
+    const { ws_url } = await api("POST", { action: "ticket" });
+    const socket = new WebSocket(ws_url);
+    ws = socket;
+    socket.onopen = () => {
+      wsOpen = true; backoff = 2000; stopFallback();
+      clearInterval(pingTimer);
+      pingTimer = setInterval(() => { try { socket.send("ping"); } catch {} }, 30000);
+    };
+    socket.onmessage = (e) => {
+      if (e.data === "pong") return;
+      let m; try { m = JSON.parse(e.data); } catch { return; }
+      if (m.kind === "state") void onLiveState(m.poll);
+    };
+    socket.onclose = () => {
+      if (ws !== socket) return;
+      wsOpen = false; ws = null; clearInterval(pingTimer); startFallback();
+      reconnectTimer = setTimeout(connect, backoff); backoff = Math.min(backoff * 2, 60000);
+    };
+  } catch {
+    startFallback();
+    reconnectTimer = setTimeout(connect, backoff); backoff = Math.min(backoff * 2, 60000);
+  }
+}
+function startFallback() {
+  if (fallbackTimer) return;
+  fallbackTimer = setInterval(() => { if (document.visibilityState === "visible" && !wsOpen) void refresh(); }, 6000);
+}
+function stopFallback() { clearInterval(fallbackTimer); fallbackTimer = null; }
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible" || !liveReady) return;
+  void refresh();
+  if (!wsOpen) { backoff = 2000; void connect(); }
+});
+
+async function refresh() {
+  try {
+    const r = await api("GET");
+    st.admin = !!r.admin;
+    if (st.admin && Array.isArray(r.key)) st.key = r.key;
+    await onLiveState(r.poll, r.me);
+  } catch {}
+}
+
+const mineKey = (id) => `acl-live-answer:${cfg.key}:${id}`;
+// me: the member's own answer when the server sent it (GET), undefined when unknown (socket push).
+async function onLiveState(poll, me) {
+  const prev = st.poll;
+  st.poll = poll || null;
+  if (!poll) {
+    st.me = null; st.picked = null; st.list = null; st.listKey = "";
+    if (prev && st.admin && st.consoleOpen && st.bank) void loadBank();
+    render(); return;
+  }
+  if (!prev || prev.id !== poll.id) {
+    st.picked = null;
+    if (!st.admin) {
+      let saved = null;
+      try { saved = JSON.parse(localStorage.getItem(mineKey(poll.id)) || "null"); } catch {}
+      st.me = me || saved || null;
+    }
+    if (st.admin) { try { const r = await api("GET"); st.key = Array.isArray(r.key) ? r.key : []; } catch {} }
+  }
+  else if (!st.admin && me) st.me = me;
+  if (st.admin) await loadList();
+  if (st.admin && st.consoleOpen && st.bank && (!prev || prev.id !== poll.id || prev.status !== poll.status)) void loadBank();
+  render();
+}
+
+async function loadList() {
+  const p = st.poll;
+  if (!p || p.display === "none") { st.list = null; st.listKey = ""; return; }
+  const key = p.id + ":" + p.display + ":" + p.responders;
+  if (key === st.listKey) return;
+  st.listKey = key;
+  try { st.list = await api("GET", null, "&poll=" + p.id + "&list=" + p.display); } catch (e) { st.list = { error: e.message, rows: [] }; }
+}
+
+async function loadBank() {
+  try {
+    st.bank = await api("GET", null, "&bank=1");
+    const current = st.bank.polls.find((q) => q.is_current);
+    if (current) st.key = current.correct;
+    if (!st.session) {
+      const saved = Number(localStorage.getItem("acl-live-session:" + cfg.key));
+      const numbers = st.bank.sessions.map((s) => s.session_number);
+      st.session = numbers.includes(saved) ? saved : numbers[0] || 1;
+    }
+  } catch (e) { st.bank = { error: e.message, sessions: [], polls: [] }; }
+  render();
+}
+
+/* ---------- shared pieces ---------- */
+function bars(p, { mine = null, showKeyHint = false } = {}) {
+  const counts = Array.isArray(p.counts) ? p.counts : null;
+  const total = counts ? counts.reduce((a, b) => a + Number(b || 0), 0) : 0;
+  const correct = Array.isArray(p.correct) ? p.correct.map(Number) : [];
+  return `<ol class="hlp-choices">${p.options.map((label, i) => {
+    const n = counts ? Number(counts[i] || 0) : 0, pct = total ? Math.round((n * 100) / total) : 0;
+    const cls = [correct.includes(i) ? "is-correct" : "", p.reveal === "answer" && !correct.includes(i) ? "is-wrong" : "", mine === i ? "is-mine" : "", counts ? "has-bar" : ""].join(" ");
+    return `<li class="hlp-choice ${cls}"><b class="hlp-letter">${LETTERS[i]}</b><span class="hlp-label">${esc(label)}${mine === i ? '<em class="hlp-mine-tag">Your answer</em>' : ""}${showKeyHint && st.key.map(Number).includes(i) && p.reveal !== "answer" ? '<em class="hlp-key-tag">Key</em>' : ""}</span>${counts ? `<span class="hlp-pct">${pct}%<small>${n}</small></span><i class="hlp-bar" style="--w:${pct}%"></i>` : ""}${correct.includes(i) ? '<span class="hlp-tick" aria-label="Correct answer">✓</span>' : ""}</li>`;
+  }).join("")}</ol>`;
+}
+const image = (p) => (p.image_url ? `<img class="hlp-image" src="${esc(p.image_url)}" alt="Question image" loading="lazy">` : "");
+
+/* ---------- member screen ---------- */
+function renderMember() {
+  const p = st.poll, page = cfg.mode === "page", box = page ? cfg.memberHost : $("hlpMember"), pill = $("hlpPill");
+  if (page) {
+    pill.hidden = true;
+    if (!p) { box.innerHTML = cfg.waitingHtml(); return; }
+    st.memberOpen = true;
+    if (!box.querySelector(".hlp-member-card")) box.innerHTML = '<section class="hlp-member-card is-page"></section>';
+  } else if (!p) { box.hidden = true; pill.hidden = true; document.body.classList.remove("hlp-lock"); return; }
+  const autoKey = p.id + ":" + p.reveal + ":" + p.status;
+  if (autoKey !== st.autoKey) {
+    const reopenNeeded = st.autoKey.split(":")[0] !== p.id || p.reveal !== "none" || (p.status === "open" && !st.me);
+    st.autoKey = autoKey;
+    if (reopenNeeded) st.memberOpen = true;
+  }
+  if (!page) { box.hidden = !st.memberOpen; pill.hidden = st.memberOpen; }
+  pill.innerHTML = `<i class="hlp-dot"></i> Live question${p.status === "open" && !st.me ? " · answer now" : ""}`;
+  if (!page) document.body.classList.toggle("hlp-lock", st.memberOpen);
+  if (!st.memberOpen) return;
+  const mine = st.me ? Number(st.me.selected) : null;
+  let body;
+  if (p.status === "open" && mine === null) {
+    body = `<div class="hlp-pick" role="radiogroup" aria-label="Choices">${p.options.map((o, i) => `<button type="button" role="radio" aria-checked="${st.picked === i}" class="hlp-pick-btn ${st.picked === i ? "is-picked" : ""}" data-pick="${i}"><b>${LETTERS[i]}</b><span>${esc(o)}</span></button>`).join("")}</div>
+      <button id="hlpSubmit" class="hlp-submit" type="button" ${st.picked === null || st.busy ? "disabled" : ""}>${st.busy ? "Sending…" : "Send my answer"}</button><p id="hlpMemberStatus" class="hlp-status" role="status"></p>`;
+  } else {
+    let note = "";
+    if (p.reveal === "answer" && p.has_correct) {
+      const correct = (p.correct || []).map(Number);
+      note = mine === null ? `<p class="hlp-result">You did not answer. The correct answer is ${correct.map((i) => LETTERS[i]).join(", ")}.</p>`
+        : correct.includes(mine) ? `<p class="hlp-result is-good">✓ Correct! Answered in ${seconds(st.me.response_ms)}.</p>`
+        : `<p class="hlp-result is-bad">✗ Not this time. The correct answer is ${correct.map((i) => LETTERS[i]).join(", ")}.</p>`;
+    } else if (mine !== null) note = `<p class="hlp-result">✓ Answer received${st.me.response_ms != null ? " in " + seconds(st.me.response_ms) : ""}. ${p.reveal === "none" ? "Watch the screen for the results." : ""}</p>`;
+    else if (p.status !== "open") note = `<p class="hlp-result">Answers are closed for this question.</p>`;
+    body = (p.reveal !== "none" || mine !== null ? bars(p, { mine }) : "") + note;
+  }
+  box.querySelector(".hlp-member-card").innerHTML = `${page ? "" : '<button class="hlp-x" type="button" data-member-close aria-label="Minimise the question">×</button>'}
+    <span class="hlp-kicker">${p.status === "open" ? '<i class="hlp-dot"></i> LIVE QUESTION' : "QUESTION"} · ${cfg.sessionWord} ${p.session_number}</span>
+    <h2 id="hlpMemberTitle">${esc(p.question)}</h2>${image(p)}${body}`;
+}
+
+/* ---------- admin console ---------- */
+function renderConsole() {
+  const box = $("hlpConsole"), pill = $("hlpPill"), p = st.poll;
+  pill.hidden = st.consoleOpen || !p;
+  if (!st.consoleOpen && p) pill.innerHTML = `<i class="hlp-dot"></i> Question on screen · ${p.responders} answered`;
+  box.hidden = !st.consoleOpen;
+  document.body.classList.toggle("hlp-lock", st.consoleOpen);
+  if (!st.consoleOpen) return;
+  box.classList.toggle("is-presenter", st.presenter);
+  const live = $("hlpLive");
+  if (!p) {
+    live.innerHTML = cfg.idleHtml ? cfg.idleHtml(st.presenter) : `<div class="hlp-empty"><span>🗳</span><strong>No question on screen</strong><p>Choose a prepared question or write a new one, then press <b>Send</b>. It appears on every member's screen at once.</p></div>`;
+  } else {
+    const listTitle = { fast: "⚡ Fastest responders", all: "👥 All responders", correct: "✓ All correct answers" }[p.display];
+    const rows = st.list?.rows || [];
+    const listHtml = p.display === "none" ? "" : `<section class="hlp-list"><h3>${listTitle}${p.display === "fast" && st.list && !st.list.has_correct ? " <small>(no answer key, all responders)</small>" : ""}</h3>${st.list?.error ? `<p class="hlp-error">${esc(st.list.error)}</p>` : rows.length ? `<ol>${rows.map((r, i) => `<li class="${r.is_correct === true ? "ok" : r.is_correct === false ? "no" : ""}"><b>${i + 1}</b><span>${esc(r.name)}${r.seat_number ? `<small>Seat ${String(r.seat_number).padStart(3, "0")}</small>` : ""}</span><em>${LETTERS[r.selected] || "?"}</em><time>${seconds(r.response_ms)}</time></li>`).join("")}</ol>` : "<p>No answers yet.</p>"}</section>`;
+    live.innerHTML = `<div class="hlp-live-head"><span class="hlp-kicker">${p.status === "open" ? '<i class="hlp-dot"></i> ANSWERS OPEN' : "ANSWERS CLOSED"} · ${cfg.sessionWord} ${p.session_number}</span><div class="hlp-count" aria-live="polite"><strong>${p.responders}</strong><span>responded</span></div></div>
+      <h2 class="hlp-question">${esc(p.question)}</h2>${image(p)}<div class="hlp-live-body">${bars(p, { showKeyHint: !st.presenter })}${listHtml}</div>
+      <div class="hlp-controls">
+        ${p.status === "open" ? `<button data-op="close">⏸ Stop answers</button>` : `<button data-op="open" class="ghost">▶ Reopen answers</button>`}
+        <button data-op="results" class="${p.reveal !== "none" ? "on" : ""}">📊 Show results %</button>
+        <button data-op="answer" class="${p.reveal === "answer" ? "on" : ""}" ${p.has_correct ? "" : 'disabled title="No correct answer set"'}>✅ Show correct answer</button>
+        ${p.reveal !== "none" ? `<button data-op="hide" class="ghost">Hide results</button>` : ""}
+        <button data-display="fast" class="${p.display === "fast" ? "on" : ""}">⚡ Fastest</button>
+        <button data-display="all" class="${p.display === "all" ? "on" : ""}">👥 All responders</button>
+        <button data-display="correct" class="${p.display === "correct" ? "on" : ""}" ${p.has_correct ? "" : "disabled"}>✓ All correct</button>
+        <button data-op="end" class="danger">■ End question</button>
+      </div><p id="hlpLiveStatus" class="hlp-status" role="status"></p>`;
+  }
+  renderBank();
+}
+
+function renderBank() {
+  const host = $("hlpBank"), b = st.bank;
+  if (!b) { host.innerHTML = `<p class="hlp-status">Loading questions…</p>`; return; }
+  if (b.error) { host.innerHTML = `<p class="hlp-error">${esc(b.error)}</p><button data-reload-bank type="button">Try again</button>`; return; }
+  const sel = $("hlpSession");
+  const word = cfg.sessionWord.charAt(0) + cfg.sessionWord.slice(1).toLowerCase();
+  const opts = b.sessions.map((s) => `<option value="${s.session_number}">${s.title && !s.title.startsWith(word) ? `${word} ${s.session_number} · ${esc(s.title)}` : esc(s.title || word + " " + s.session_number)}</option>`).join("");
+  if (sel.dataset.opts !== opts) { sel.innerHTML = opts; sel.dataset.opts = opts; }
+  sel.value = String(st.session);
+  const polls = b.polls.filter((q) => q.session_number === st.session);
+  const form = st.editing ? editorHtml(st.editing) : `<button id="hlpNew" class="hlp-new" type="button">+ New question for ${word} ${st.session}</button>`;
+  const listHtml = `${polls.length ? polls.map((q, i) => {
+    const used = q.responders > 0, pct = q.correct.length && q.responders ? Math.round((q.correct_count * 100) / q.responders) : null;
+    const chip = q.is_current ? '<span class="chip live">On screen</span>' : used ? `<span class="chip">${q.responders} answered${pct !== null ? " · " + pct + "% correct" : ""}</span>` : '<span class="chip ready">Ready</span>';
+    return `<article class="hlp-q ${q.is_current ? "is-current" : ""}"><div><small>Q${i + 1} · ${q.options.length} choices${q.correct.length ? " · key " + LETTERS[q.correct[0]] : " · opinion"}${q.image_url ? " · 🖼" : ""}</small><strong>${esc(q.question)}</strong>${chip}</div>
+      <div class="hlp-q-actions">${q.is_current ? "" : `<button data-send="${q.id}" class="primary">${used ? "Send again" : "Send ▶"}</button>`}${used && !q.is_current ? `<button data-show="${q.id}">Show result</button>` : ""}<button data-edit="${q.id}">Edit</button>${used || q.is_current ? "" : `<button data-delete="${q.id}" class="danger">Delete</button>`}</div></article>`;
+  }).join("") : `<p class="hlp-status">No questions prepared for this ${word.toLowerCase()} yet.</p>`}`;
+  // While a question is being written, live updates refresh only the list, never the half-typed form.
+  const editKey = st.editing ? (st.editing.id || "new") + "|" + st.session + "|" + (st.editing.image_url || "") : "";
+  const form0 = $("hlpForm");
+  if (editKey && form0 && form0.dataset.editKey === editKey && $("hlpBankList")) { $("hlpBankList").innerHTML = listHtml; return; }
+  host.innerHTML = `${form}<div id="hlpBankList" class="hlp-bank-list">${listHtml}</div><p id="hlpBankStatus" class="hlp-status" role="status"></p>`;
+  if (editKey && $("hlpForm")) $("hlpForm").dataset.editKey = editKey;
+}
+
+function editorHtml(q) {
+  const options = q.options?.length ? q.options : ["", "", "", ""];
+  const key = q.correct?.length ? Number(q.correct[0]) : -1;
+  return `<form id="hlpForm" class="hlp-form"><h3>${q.id ? "Edit question" : "New question · " + cfg.sessionWord.charAt(0) + cfg.sessionWord.slice(1).toLowerCase() + " " + st.session}</h3>
+    <label>Question<textarea id="hlpQ" rows="3" maxlength="600" required>${esc(q.question || "")}</textarea></label>
+    <div class="hlp-img-row"><label class="hlp-upload">📷 ${q.image_url ? "Change image" : "Add image"}<input id="hlpImg" type="file" accept="image/jpeg,image/png,image/webp" hidden></label>${q.image_url ? `<img src="${esc(q.image_url)}" alt=""><button type="button" id="hlpImgRemove" class="ghost">Remove image</button>` : ""}<span id="hlpImgStatus" class="hlp-status"></span></div>
+    <fieldset><legend>Choices · tick the correct one</legend><div id="hlpOpts">${options.map((o, i) => optionRow(o, i, key === i)).join("")}</div>
+      <button type="button" id="hlpAddOpt" class="ghost" ${options.length >= 6 ? "hidden" : ""}>+ Add choice</button>
+      <label class="hlp-noKey"><input type="radio" name="hlpKey" value="-1" ${key < 0 ? "checked" : ""}> No correct answer (opinion question)</label></fieldset>
+    <div class="hlp-form-actions"><button type="submit" class="primary" data-and-send="1">Save &amp; send now ▶</button><button type="submit">Save</button><button type="button" id="hlpCancel" class="ghost">Cancel</button></div>
+    <p id="hlpFormStatus" class="hlp-status" role="status"></p></form>`;
+}
+const optionRow = (value, i, checked) => `<div class="hlp-opt"><label class="hlp-key" title="Correct answer"><input type="radio" name="hlpKey" value="${i}" ${checked ? "checked" : ""}><b>${LETTERS[i]}</b></label><input type="text" maxlength="200" value="${esc(value)}" placeholder="Choice ${LETTERS[i]}" aria-label="Choice ${LETTERS[i]}"><button type="button" class="hlp-opt-x" data-remove-opt aria-label="Remove choice ${LETTERS[i]}">×</button></div>`;
+
+function collectForm() {
+  const rows = [...document.querySelectorAll("#hlpOpts .hlp-opt")];
+  const options = [], map = {};
+  rows.forEach((row, i) => { const v = row.querySelector('input[type="text"]').value.trim(); if (v) { map[i] = options.length; options.push(v); } });
+  const keyRaw = Number(document.querySelector('input[name="hlpKey"]:checked')?.value ?? -1);
+  return { question: $("hlpQ").value.trim(), options, correct: keyRaw >= 0 && map[keyRaw] !== undefined ? [map[keyRaw]] : [], keyLost: keyRaw >= 0 && map[keyRaw] === undefined };
+}
+function renumberOptions() {
+  document.querySelectorAll("#hlpOpts .hlp-opt").forEach((row, i) => {
+    row.querySelector("b").textContent = LETTERS[i];
+    row.querySelector('input[type="radio"]').value = i;
+    row.querySelector('input[type="text"]').placeholder = "Choice " + LETTERS[i];
+  });
+  const n = document.querySelectorAll("#hlpOpts .hlp-opt").length;
+  $("hlpAddOpt").hidden = n >= 6;
+}
+
+async function shrinkImage(file) {
+  try {
+    const bmp = await createImageBitmap(file);
+    const scale = Math.min(1, 1800 / Math.max(bmp.width, bmp.height));
+    const c = document.createElement("canvas");
+    c.width = Math.round(bmp.width * scale); c.height = Math.round(bmp.height * scale);
+    c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+    const blob = await new Promise((r) => c.toBlob(r, "image/webp", 0.86));
+    return blob && blob.type === "image/webp" && blob.size < file.size ? blob : file;
+  } catch { return file; }
+}
+async function uploadImage(file) {
+  if (!/^image\/(jpeg|png|webp)$/.test(file.type)) throw new Error("Choose a JPG, PNG or WebP image.");
+  const blob = await shrinkImage(file);
+  if (blob.size > 5 * 1024 * 1024) throw new Error("The image is larger than 5 MB even after resizing.");
+  const token = await cfg.mediaToken();
+  let r;
+  try { r = await fetch(API + "/learning/media?scope=hall-poll", { method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": blob.type }, body: blob }); }
+  catch { throw new Error("Could not reach ACL media storage. Check your connection."); }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || !j.url) throw new Error(j.message || "The image could not be uploaded.");
+  return j.url;
+}
+
+function render() {
+  if (!$("hlpPill")) return;
+  if (st.admin) renderConsole(); else renderMember();
+}
+
+/* ---------- events ---------- */
+function bindEvents() {
+  $("hlpPill").addEventListener("click", () => { if (st.admin) openConsole(); else { st.memberOpen = true; render(); } });
+  (cfg.mode === "page" ? cfg.memberHost : $("hlpMember")).addEventListener("click", async (e) => {
+    if (e.target === e.currentTarget || e.target.closest("[data-member-close]")) { st.memberOpen = false; render(); return; }
+    const pick = e.target.closest("[data-pick]");
+    if (pick) { st.picked = Number(pick.dataset.pick); render(); return; }
+    if (e.target.closest("#hlpSubmit") && st.picked !== null && st.poll) {
+      st.busy = true; render();
+      const pollId = st.poll.id;
+      try {
+        const r = await api("POST", { action: "answer", poll_id: pollId, selected: st.picked });
+        st.me = r.me;
+        localStorage.setItem(mineKey(pollId), JSON.stringify(r.me));
+        st.busy = false; render();
+      } catch (err) {
+        st.busy = false; render();
+        if ($("hlpMemberStatus")) $("hlpMemberStatus").textContent = err.message;
+        if (err.code === "question_not_live" || err.code === "answers_closed") void refresh();
+      }
+    }
+  });
+  $("hlpConsoleClose").addEventListener("click", closeConsole);
+  $("hlpPresenter").addEventListener("click", () => { st.presenter = !st.presenter; $("hlpPresenter").textContent = st.presenter ? "✎ Control view" : "⛶ Presenter view"; render(); });
+  $("hlpFullscreen").addEventListener("click", () => { const el = $("hlpConsole"); if (document.fullscreenElement) document.exitFullscreen?.(); else el.requestFullscreen?.().catch(() => {}); });
+  $("hlpSession").addEventListener("change", (e) => { st.session = Number(e.target.value); st.editing = null; localStorage.setItem("acl-live-session:" + cfg.key, st.session); render(); });
+  $("hlpConsole").addEventListener("click", async (e) => {
+    const t = e.target.closest("button");
+    if (!t) return;
+    const p = st.poll;
+    const liveStatus = (msg) => { if ($("hlpLiveStatus")) $("hlpLiveStatus").textContent = msg; };
+    const bankStatus = (msg) => { if ($("hlpBankStatus")) $("hlpBankStatus").textContent = msg; };
+    try {
+      if (t.dataset.op && p) {
+        t.disabled = true;
+        if (t.dataset.op === "end" && !confirm("End this question and remove it from every screen? Its answers stay saved.")) { t.disabled = false; return; }
+        if (t.dataset.op === "hide") await api("POST", { action: "control", id: p.id, op: "hide" });
+        else await api("POST", { action: "control", id: p.id, op: t.dataset.op });
+      } else if (t.dataset.display && p) {
+        t.disabled = true;
+        await api("POST", { action: "control", id: p.id, op: "display", display: p.display === t.dataset.display ? "none" : t.dataset.display });
+      } else if (t.dataset.send || t.dataset.show) {
+        t.disabled = true;
+        const id = t.dataset.send || t.dataset.show;
+        if (p && p.id !== id && p.status === "open" && !confirm("Another question is still taking answers. Replace it on screen?")) { t.disabled = false; return; }
+        await api("POST", { action: "send", id, reopen: !!t.dataset.send });
+        await loadBank();
+      } else if (t.dataset.edit) {
+        const q = st.bank.polls.find((x) => x.id === t.dataset.edit);
+        st.editing = { ...q, options: [...q.options], correct: [...q.correct] };
+        render(); $("hlpQ")?.focus();
+      } else if (t.dataset.delete) {
+        if (!confirm("Delete this unused question?")) return;
+        await api("POST", { action: "delete", id: t.dataset.delete });
+        await loadBank();
+      } else if (t.id === "hlpNew") {
+        st.editing = { question: "", options: ["", "", "", ""], correct: [], image_url: null };
+        render(); $("hlpQ")?.focus();
+      } else if (t.id === "hlpCancel") { st.editing = null; render(); }
+      else if (t.id === "hlpAddOpt") {
+        const box = $("hlpOpts");
+        if (box.children.length < 6) { box.insertAdjacentHTML("beforeend", optionRow("", box.children.length, false)); renumberOptions(); }
+      } else if (t.dataset.removeOpt !== undefined) {
+        if ($("hlpOpts").children.length <= 2) return;
+        t.closest(".hlp-opt").remove(); renumberOptions();
+      } else if (t.id === "hlpImgRemove") { st.editing = { ...st.editing, ...collectFormSafe(), image_url: null }; render(); }
+      else if (t.dataset.reloadBank !== undefined) { st.bank = null; render(); await loadBank(); }
+    } catch (err) {
+      t.disabled = false;
+      if (t.dataset.op || t.dataset.display) liveStatus(err.message); else bankStatus(err.message);
+    }
+  });
+  $("hlpConsole").addEventListener("change", async (e) => {
+    if (e.target.id !== "hlpImg" || !e.target.files[0]) return;
+    const status = $("hlpImgStatus");
+    status.textContent = "Uploading…";
+    try {
+      const url = await uploadImage(e.target.files[0]);
+      st.editing = { ...st.editing, ...collectFormSafe(), image_url: url };
+      render();
+    } catch (err) { status.textContent = err.message; }
+  });
+  $("hlpConsole").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const andSend = !!e.submitter?.dataset.andSend;
+    const f = collectForm(), status = $("hlpFormStatus");
+    if (!f.question) { status.textContent = "Write the question first."; return; }
+    if (f.options.length < 2) { status.textContent = "Give at least two choices."; return; }
+    if (f.keyLost) { status.textContent = "The choice you ticked as correct is empty."; return; }
+    if (andSend && st.poll && st.poll.id !== st.editing.id && st.poll.status === "open" && !confirm("Another question is still taking answers. Replace it on screen?")) return;
+    status.textContent = "Saving…";
+    [...e.target.querySelectorAll("button")].forEach((b) => (b.disabled = true));
+    try {
+      const r = await api("POST", { action: "save", id: st.editing.id || undefined, session_number: st.editing.id ? st.editing.session_number : st.session, question: f.question, options: f.options, correct: f.correct, image_url: st.editing.image_url || null });
+      if (andSend) await api("POST", { action: "send", id: r.id, reopen: true });
+      st.editing = null;
+      await loadBank();
+    } catch (err) {
+      status.textContent = err.message;
+      [...e.target.querySelectorAll("button")].forEach((b) => (b.disabled = false));
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    if (st.consoleOpen && !document.fullscreenElement) { e.stopImmediatePropagation(); closeConsole(); }
+    else if (!st.admin && st.memberOpen) { e.stopImmediatePropagation(); st.memberOpen = false; render(); }
+  }, true);
+}
+function collectFormSafe() {
+  try { const f = collectForm(); return { question: f.question, options: [...document.querySelectorAll("#hlpOpts input[type=text]")].map((x) => x.value), correct: f.correct }; } catch { return {}; }
+}
+function openConsole() { st.consoleOpen = true; render(); void loadBank(); }
+function closeConsole() { st.consoleOpen = false; if (document.fullscreenElement) document.exitFullscreen?.(); render(); cfg.onConsoleClose?.(); }
+
+/* ---------- mount ---------- */
+function mount() {
+  document.body.insertAdjacentHTML("beforeend", `
+    <button id="hlpPill" class="hlp-pill" type="button" hidden></button>
+    <div id="hlpMember" class="hlp-member" hidden role="dialog" aria-modal="true" aria-labelledby="hlpMemberTitle"><section class="hlp-member-card"></section></div>
+    <div id="hlpConsole" class="hlp-console" hidden role="dialog" aria-modal="true" aria-label="Live questions">
+      <header class="hlp-console-head"><strong id="hlpConsoleTitle">🗳 Live questions</strong>
+        <select id="hlpSession" aria-label="Session"></select>
+        ${cfg.headerLinks || ""}
+        <span class="hlp-spacer"></span>
+        <button id="hlpPresenter" type="button">⛶ Presenter view</button>
+        <button id="hlpFullscreen" type="button" title="Full screen">⤢</button>
+        <button id="hlpConsoleClose" type="button" aria-label="Close live questions">×</button></header>
+      <div class="hlp-console-body"><section id="hlpLive" class="hlp-live"></section><aside id="hlpBank" class="hlp-bank"></aside></div>
+    </div>`);
+  bindEvents();
+}
+export async function startLive(config) {
+  cfg = { mode: "overlay", sessionWord: "SESSION", ...config };
+  const r = await api("GET");
+  liveReady = true;
+  mount();
+  st.admin = !!r.admin;
+  if (st.admin) { st.key = Array.isArray(r.key) ? r.key : []; cfg.mountAdminEntry?.(openConsole); }
+  await onLiveState(r.poll, r.me);
+  void connect();
+  return { openConsole, refresh, setTitle: (t) => { if ($("hlpConsoleTitle")) $("hlpConsoleTitle").textContent = t; }, render };
+}

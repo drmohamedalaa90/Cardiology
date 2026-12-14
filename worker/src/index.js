@@ -4,7 +4,7 @@
 import bcrypt from "bcryptjs";
 import postgres from "postgres";
 import { createRemoteJWKSet, jwtVerify, SignJWT } from "jose";
-import { handleHallPoll, handleHallSocket, HallLive } from "./hall-live.js";
+import { handleHallPoll, handleHallSocket, handleEventPublic, handleEventAdmin, HallLive } from "./hall-live.js";
 var AUTH_BASE = "https://ep-mute-sky-zantnre1.neonauth.c-2.eu-west-2.aws.neon.tech/neondb/auth";
 var jwks = createRemoteJWKSet(new URL(AUTH_BASE + "/.well-known/jwks.json"));
 var ALLOWED_ORIGINS = new Set(["https://drmohamedalaa90.github.io", "https://acl-google-test.pages.dev"]);
@@ -125,15 +125,17 @@ var index_default = {
         }
       });
     }
-    if (request.method === "POST" && !["/auth/legacy-login", "/auth/recovery/redeem", "/auth/recovery/admin", "/learning/course/edit", "/learning/native-quiz", "/learning/ecg-lab", "/learning/media", "/learning/special-courses", "/learning/hall-poll"].includes(url.pathname)) return reply({ error: "method_not_allowed" }, 405, origin);
+    if (request.method === "POST" && !["/auth/legacy-login", "/auth/recovery/redeem", "/auth/recovery/admin", "/learning/course/edit", "/learning/native-quiz", "/learning/ecg-lab", "/learning/media", "/learning/special-courses", "/learning/hall-poll", "/learning/live-event", "/public/live-event"].includes(url.pathname)) return reply({ error: "method_not_allowed" }, 405, origin);
     if (request.method !== "GET" && request.method !== "POST") return reply({ error: "method_not_allowed" }, 405, origin);
     if (request.method === "POST" && !ALLOWED_ORIGINS.has(origin)) return reply({ error: "origin_forbidden" }, 403, origin);
-    if (url.pathname !== "/health" && url.pathname !== "/auth/me" && url.pathname !== "/admin/students" && url.pathname !== "/admin/learning-summary" && url.pathname !== "/ecg/hall" && url.pathname !== "/ecg/rooms" && url.pathname !== "/auth/legacy-login" && url.pathname !== "/auth/recovery/redeem" && url.pathname !== "/auth/recovery/admin" && url.pathname !== "/learning/course" && url.pathname !== "/learning/modules" && url.pathname !== "/learning/attempts" && url.pathname !== "/learning/special-courses" && url.pathname !== "/learning/forum" && url.pathname !== "/learning/course/edit" && url.pathname !== "/learning/native-quiz" && url.pathname !== "/learning/ecg-lab" && url.pathname !== "/learning/media" && url.pathname !== "/learning/hall-poll")
+    if (url.pathname !== "/health" && url.pathname !== "/auth/me" && url.pathname !== "/admin/students" && url.pathname !== "/admin/learning-summary" && url.pathname !== "/ecg/hall" && url.pathname !== "/ecg/rooms" && url.pathname !== "/auth/legacy-login" && url.pathname !== "/auth/recovery/redeem" && url.pathname !== "/auth/recovery/admin" && url.pathname !== "/learning/course" && url.pathname !== "/learning/modules" && url.pathname !== "/learning/attempts" && url.pathname !== "/learning/special-courses" && url.pathname !== "/learning/forum" && url.pathname !== "/learning/course/edit" && url.pathname !== "/learning/native-quiz" && url.pathname !== "/learning/ecg-lab" && url.pathname !== "/learning/media" && url.pathname !== "/learning/hall-poll" && url.pathname !== "/learning/live-event" && url.pathname !== "/public/live-event")
       return reply({ error: "not_found" }, 404, origin);
     const connectionString = env.DATABASE_URL || env.ACL_DB?.connectionString;
     if (!connectionString) return reply({ error: "database_not_configured" }, 503, origin);
     const sql = postgres(connectionString, { max: 1, connect_timeout: 8 });
     try {
+      // Public live events: guests join with a name and need no ACL account.
+      if (url.pathname === "/public/live-event") return await handleEventPublic({ request, url, sql, env, origin, reply });
       if (url.pathname === "/health") {
         const result = await sql`SELECT 1 AS ok`;
         const [data] = await sql`SELECT
@@ -881,6 +883,11 @@ var index_default = {
           return adminCache;
         };
         return await handleHallPoll({ request, url, sql, links, env, origin, reply, isAdmin });
+      }
+      if (url.pathname === "/learning/live-event") {
+        const [owner] = await sql`SELECT 1 FROM acl_migration.member_identity_map WHERE legacy_user_id::text=${String(links[0].profile_id)} AND lower(email)='drmohamedalaa90@gmail.com' LIMIT 1`;
+        const isAdmin = async () => links[0].role === "admin" && !!owner;
+        return await handleEventAdmin({ request, url, sql, env, origin, reply, links, isAdmin });
       }
       if (url.pathname === "/learning/special-courses" && request.method === "POST") {
         // Members unlock a special course with its passcode and receive a unique theater seat.
