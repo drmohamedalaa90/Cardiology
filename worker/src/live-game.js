@@ -458,6 +458,15 @@ export async function gameAdmin({ sql, env, origin, reply, body, event, method }
     } else if (action === "game_screen") {
       const screen = body.screen === "standings" ? "standings" : "game";
       await sql`UPDATE public.live_game_episodes SET screen = ${screen} WHERE id = ${ep.id}`;
+    } else if (action === "game_episode_reset") {
+      // Start this episode over (e.g. after a rehearsal): its competitors, results, fan answers and votes are removed,
+      // the questions it used go back to the bank, registered players stay. Other episodes are not touched.
+      if (Number(body.episode_number) !== ep.number) return fail("wrong_episode", "The episode on screen has changed. Reload and try again.");
+      await sql.begin(async (tx) => {
+        await tx`DELETE FROM public.live_games WHERE episode_id = ${ep.id}`;
+        await tx`UPDATE public.live_game_episodes SET status = 'open', screen = 'game', ended_at = NULL WHERE id = ${ep.id}`;
+      });
+      g = null;
     } else if (action === "game_episode_end") {
       if (g && !DONE.includes(g.status)) {
         // A competitor still playing keeps what is already banked.

@@ -355,3 +355,4 @@
   .cc-safe,.cc-safe-card,.cc-safe-list li{animation:none;opacity:1;transform:none}
   .cc-safe-icon svg,.cc-safe-icon svg rect{animation:none!important}
 }
+.cc-link.is-danger{color:#b3262f!important}

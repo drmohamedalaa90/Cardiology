@@ -3,8 +3,8 @@
 // and a star-rated question bank (questions 1-3 one star ... 13-15 five stars).
 // Admin: stage (projector), step-by-step controls and the question bank.
 // Guests: register, speed question, hot seat with helps, fan answers, friend answer.
-import { parsePastedQuestion } from "./acl-live-core.js?v=20261215l";
-import { askConfirm, askText } from "./acl-dialog.js?v=20261215l";
+import { parsePastedQuestion } from "./acl-live-core.js?v=20261215m";
+import { askConfirm, askText } from "./acl-dialog.js?v=20261215m";
 
 export const LADDER = [100, 200, 300, 500, 1000, 2000, 5000, 10000, 25000, 50000, 100000, 250000, 500000, 750000, 1000000];
 const CHECKPOINTS = [5, 10];
@@ -431,12 +431,12 @@ export function createGameAdmin({ api, joinHtml }) {
     const pickPlayer = (label) => fresh.length ? `<div class="cc-row"><select id="ccPlayer">${fresh.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join("")}</select><button type="button" data-cc="contestant">${label}</button></div>` : "";
     if (!ep || ep.status === "ended") {
       const resumable = (d.episodes || []).filter((e) => e.status === "open" && e.id !== ep?.id);
-      step = (ep ? `<p>Episode ${ep.number} has ended.</p>` : `<p>An episode can have several competitors. Set your timers and start.</p>`) +
+      step = (ep ? `<p>Episode ${ep.number} has ended. <button type="button" class="cc-link is-danger" data-cc="reset">↺ Reset and replay episode ${ep.number}</button></p>` : `<p>An episode can have several competitors. Set your timers and start.</p>`) +
         timersForm(ep, "▶ Start episode " + (((d.episodes || [])[0]?.number || 0) + 1)) +
         (resumable.length ? `<p class="cc-note">Or continue: ${resumable.map((e) => `<button type="button" class="ghost" data-cc-resume="${e.id}">Episode ${e.number}</button>`).join(" ")}</p>` : "");
     } else {
       const t = ep.timers;
-      const timerLine = `<p class="cc-note">Episode <b>${ep.number}</b> · ⚡ ${t.speed}s · 👥 fans ${t.fan}s · 📊 vote ${t.vote}s <button type="button" class="cc-link" data-cc="timersopen">Edit timers</button></p>${st.timersOpen ? timersForm(ep) : ""}${planLine()}`;
+      const timerLine = `<p class="cc-note">Episode <b>${ep.number}</b> · ⚡ ${t.speed}s · 👥 fans ${t.fan}s · 📊 vote ${t.vote}s <button type="button" class="cc-link" data-cc="timersopen">Edit timers</button> · <button type="button" class="cc-link is-danger" data-cc="reset">↺ Reset episode</button></p>${st.timersOpen ? timersForm(ep) : ""}${planLine()}`;
       if (!g || ["won", "lost", "walked", "ended"].includes(g.status)) {
         step = (g && g.contestant ? `<p>${esc(g.contestant.name)} ${g.status === "won" ? "won" : g.status === "walked" ? "walked away with" : "leaves with"} <b>${fmt(g.prize)}</b> CardioCoins.</p>` : `<p><b>${players.length}</b> registered.</p>`) +
           `<button type="button" class="primary" data-cc="speed">⚡ Next competitor: speed question</button>${pickPlayer("Or choose the competitor")}` +
@@ -634,6 +634,14 @@ export function createGameAdmin({ api, joinHtml }) {
     }
     if (a === "timers") { await call({ action: "game_episode_settings", ...timers() }); if (!st.error) st.timersOpen = false; st.render(); return; }
     if (a === "close") { if (!await askConfirm("Every screen goes back to the lecture questions. You can continue the episode later.", { title: "Leave CardioCoin?", icon: "↩", ok: "Leave" })) return; MUSIC.set("none"); await call({ action: "game_close" }); st.on = false; localStorage.setItem("cc-mode", "0"); st.render(); return; }
+    if (a === "reset") {
+      const ep = S()?.episode;
+      if (!ep) return;
+      if (!await askConfirm(`All competitors, results and fan points of Episode ${ep.number} are removed, and the questions it used go back to the bank. Registered players stay, so you can start again at once. Other episodes are not touched. This cannot be undone.`,
+        { title: `Reset Episode ${ep.number}?`, icon: "↺", ok: "Reset episode", danger: true })) return;
+      MUSIC.set("none"); st.friendPick = false;
+      await call({ action: "game_episode_reset", episode_number: ep.number }); return;
+    }
     if (a === "end") { if (!await askConfirm("The results go up on the screen." + (g && !["won", "lost", "walked", "ended"].includes(g.status) ? " The current competitor keeps what is banked." : ""), { title: "End this episode?", icon: "🏁", ok: "End and show results" })) return; await call({ action: "game_episode_end" }); return; }
     if (a === "screen-standings" || a === "screen-game") { await call({ action: "game_screen", screen: a.slice(7) }); return; }
     if (a === "contestant") { await call({ action: "game_contestant", guest_id: $("ccPlayer").value }); return; }
