@@ -1,6 +1,6 @@
 // Admin page for public live events: create an event, share its link/QR, run its questions.
 import { supabaseClient } from "./supabase-client.js";
-import { startLive } from "./acl-live-core.js?v=20261215a";
+import { startLive } from "./acl-live-core.js?v=20261215b";
 
 const API = "https://acl-neon-api.drmohamedalaa90.workers.dev";
 const PUBLIC_BASE = new URL("live.html", location.href).href.split("?")[0];

@@ -16,7 +16,7 @@ const api = (...args) => cfg.api(...args);
 const st = {
   admin: false, poll: null, me: null, key: [], bank: null, session: null,
   consoleOpen: false, presenter: false, editing: null, list: null, listKey: "",
-  memberOpen: false, autoKey: "", picked: null, busy: false, clockOffset: 0, expiredKey: ""
+  memberOpen: false, autoKey: "", picked: null, busy: false, clockOffset: 0, expiredKey: "", winnerKey: ""
 };
 let ws = null, wsOpen = false, backoff = 2000, reconnectTimer = null, pingTimer = null, fallbackTimer = null;
 
@@ -230,14 +230,45 @@ function renderConsole() {
         <button data-op="results" class="${p.reveal !== "none" ? "on" : ""}">📊 Show results %</button>
         <button data-op="answer" class="${p.reveal === "answer" ? "on" : ""}" ${p.has_correct ? "" : 'disabled title="No correct answer set"'}>✅ Show correct answer</button>
         ${p.reveal !== "none" ? `<button data-op="hide" class="ghost">Hide results</button>` : ""}
-        <button data-display="fast" class="${p.display === "fast" ? "on" : ""}">⚡ Fastest</button>
+        <button data-display="fast" class="${p.display === "fast" ? "on" : ""}">🏆 Winner</button>
         <button data-display="all" class="${p.display === "all" ? "on" : ""}">👥 All responders</button>
         <button data-display="correct" class="${p.display === "correct" ? "on" : ""}" ${p.has_correct ? "" : "disabled"}>✓ All correct</button>
         ${timerButtons}
         <button data-op="end" class="danger">■ End question</button>
       </div><p id="hlpLiveStatus" class="hlp-status" role="status"></p>`;
   }
+  renderWinner();
   renderBank();
+}
+
+/* ---------- winner celebration ---------- */
+// Pressing 🏆 Winner shows the fastest correct answer in a pop-up on the console and the projector.
+function renderWinner() {
+  const p = st.poll, rows = st.list?.rows || [];
+  const key = p && st.consoleOpen && p.display === "fast" && rows.length && !st.list.error ? p.id + ":" + rows[0].name : "";
+  const old = $("hlpWinner");
+  if (!key) { st.winnerKey = ""; old?.remove(); return; }
+  if (key === st.winnerKey) return; // already shown (or closed by the admin)
+  st.winnerKey = key;
+  old?.remove();
+  const w = rows[0], keyed = st.list.has_correct !== false, revealed = p.reveal === "answer";
+  const colours = ["#d7ac36", "#f4d27a", "#082f57", "#1f9d5b", "#d64545", "#5b8def", "#ffffff"];
+  const confetti = Array.from({ length: 70 }, (_, i) => `<i style="--x:${(i * 37) % 100}%;--d:${(2.6 + ((i * 13) % 20) / 10).toFixed(1)}s;--w:${(i * 7) % 16 / 10}s;--c:${colours[i % colours.length]};--r:${(i * 47) % 360}deg"></i>`).join("");
+  const medal = ["🥈", "🥉"];
+  const runners = rows.slice(1, 3).map((r, i) => `<li>${medal[i]} <b>${esc(r.name)}</b> <time>${seconds(r.response_ms)}</time></li>`).join("");
+  $("hlpConsole").insertAdjacentHTML("beforeend", `<div id="hlpWinner" class="hlp-winner" role="dialog" aria-modal="true" aria-labelledby="hlpWinnerName">
+    <div class="hlp-confetti" aria-hidden="true">${confetti}</div>
+    <div class="hlp-winner-card">
+      <button type="button" class="hlp-winner-x" data-winner-close aria-label="Close">×</button>
+      <div class="hlp-winner-rays" aria-hidden="true"></div>
+      <div class="hlp-trophy" aria-hidden="true">🏆</div>
+      <span class="hlp-winner-kicker">${keyed ? "Fastest correct answer" : "Fastest answer"}</span>
+      <h2 id="hlpWinnerName">${esc(w.name)}</h2>
+      ${w.seat_number ? `<small class="hlp-winner-seat">Seat ${String(w.seat_number).padStart(3, "0")}</small>` : ""}
+      <p class="hlp-winner-time">⚡ ${seconds(w.response_ms)}${keyed && revealed ? ` · answer ${LETTERS[w.selected] || "?"}` : ""}</p>
+      ${runners ? `<ol class="hlp-winner-runners">${runners}</ol>` : ""}
+      <button type="button" class="hlp-winner-ok" data-winner-close>Continue</button>
+    </div></div>`);
 }
 
 function renderBank() {
@@ -409,6 +440,7 @@ function bindEvents() {
   $("hlpFullscreen").addEventListener("click", () => { const el = $("hlpConsole"); if (document.fullscreenElement) document.exitFullscreen?.(); else el.requestFullscreen?.().catch(() => {}); });
   $("hlpSession").addEventListener("change", (e) => { st.session = Number(e.target.value); st.editing = null; localStorage.setItem("acl-live-session:" + cfg.key, st.session); render(); });
   $("hlpConsole").addEventListener("click", async (e) => {
+    if (e.target.id === "hlpWinner" || e.target.closest("[data-winner-close]")) { $("hlpWinner")?.remove(); return; }
     const t = e.target.closest("button");
     if (!t) return;
     const p = st.poll;
@@ -508,6 +540,7 @@ function bindEvents() {
   });
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
+    if ($("hlpWinner")) { e.stopImmediatePropagation(); $("hlpWinner").remove(); return; }
     if (st.consoleOpen && !document.fullscreenElement) { e.stopImmediatePropagation(); closeConsole(); }
     else if (!st.admin && st.memberOpen) { e.stopImmediatePropagation(); st.memberOpen = false; render(); }
   }, true);
