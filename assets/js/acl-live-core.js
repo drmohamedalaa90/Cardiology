@@ -4,7 +4,7 @@
 // count, then reveal results, the correct answer and the responder lists.
 // Participants: the question appears on their screen; they answer once.
 // Updates arrive over one WebSocket per page; if it drops, the page polls slowly until it reconnects.
-import { askConfirm } from "./acl-dialog.js?v=20261215r";
+import { askConfirm } from "./acl-dialog.js?v=20261215s";
 const LETTERS = "ABCDEF";
 const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -76,6 +76,9 @@ async function onLiveState(poll, me) {
   const prev = st.poll;
   st.poll = poll || null;
   if (poll?.now) st.clockOffset = poll.now - Date.now();
+  // A new lecture question went live (not just the first state after loading): tell the host page.
+  if (poll && st.pollReady && prev?.id !== poll.id) cfg.onLectureQuestion?.(poll);
+  st.pollReady = true;
   if (!poll) {
     st.me = null; st.picked = null; st.list = null; st.listKey = "";
     if (prev && st.admin && st.consoleOpen && st.bank) void loadBank();

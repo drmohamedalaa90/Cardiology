@@ -1,8 +1,8 @@
 // Admin page for public live events: create an event, share its link/QR, run its questions.
 import { supabaseClient } from "./supabase-client.js";
-import { askText, showNotice } from "./acl-dialog.js?v=20261215r";
-import { startLive } from "./acl-live-core.js?v=20261215r";
-import { createGameAdmin } from "./acl-live-game.js?v=20261215r";
+import { askText, showNotice } from "./acl-dialog.js?v=20261215s";
+import { startLive } from "./acl-live-core.js?v=20261215s";
+import { createGameAdmin } from "./acl-live-game.js?v=20261215s";
 
 const API = "https://acl-neon-api.drmohamedalaa90.workers.dev";
 const PUBLIC_BASE = new URL("live.html", location.href).href.split("?")[0];
@@ -121,6 +121,7 @@ async function runEvent() {
     const live = await startLive({
       api: eventApi, key: "event-" + eventParam, sessionWord: "LECTURE", idleHtml, joinHtml,
       onGame: (g, now) => game.onGame(g, now), consoleOverride: (presenter) => game.consoleOverride(presenter),
+      onLectureQuestion: () => game.lectureShown(),
       mediaToken: async () => (await tokens())[0] || "",
       onConsoleClose: () => { location.href = "live-admin.html"; },
       headerLinks: '<a class="hlp-head-link" href="live-admin.html">All events</a><button type="button" id="ccToggle" class="hlp-head-link cc-toggle">🏆 CardioCoin</button>'

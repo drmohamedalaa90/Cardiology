@@ -3,8 +3,8 @@
 // and a star-rated question bank (questions 1-3 one star ... 13-15 five stars).
 // Admin: stage (projector), step-by-step controls and the question bank.
 // Guests: register, speed question, hot seat with helps, fan answers, friend answer.
-import { parsePastedQuestion } from "./acl-live-core.js?v=20261215r";
-import { askConfirm, askText } from "./acl-dialog.js?v=20261215r";
+import { parsePastedQuestion } from "./acl-live-core.js?v=20261215s";
+import { askConfirm, askText } from "./acl-dialog.js?v=20261215s";
 
 export const LADDER = [100, 200, 300, 500, 1000, 2000, 5000, 10000, 25000, 50000, 100000, 250000, 500000, 750000, 1000000];
 const CHECKPOINTS = [5, 10];
@@ -866,15 +866,28 @@ export function createGameAdmin({ api, joinHtml }) {
   }
   const $ = (id) => document.getElementById(id);
   let bound = false;
+  st.hostSig = null;
+  // What only the host changes: episode, screen, competitor, question, answer step, help.
+  const hostSig = (s) => {
+    if (!s?.episode) return "none";
+    const e = s.episode, g = s.game, h = g?.help || {};
+    return [e.id, e.status, e.screen, g?.id, g?.status, g?.contestant?.id, g?.question?.id, g?.answer_state, h.type, h.at, h.done, h.open].join("|");
+  };
 
   return {
     isOn: () => st.on,
+    // A lecture question was sent: every host screen shows it (the episode stays open for later).
+    lectureShown() { if (!st.on) return; st.on = false; localStorage.setItem("cc-mode", "0"); MUSIC.set("none"); st.render(); },
     toggle() { st.on = !st.on; localStorage.setItem("cc-mode", st.on ? "1" : "0"); if (st.on) void load(); else MUSIC.set("none"); st.render(); },
     attach({ render, presenter }) { st.render = render; st.presenter = presenter; if (st.on) void load(); },
     onGame(state, now) {
       setNow(now);
       sounds(state);
-      if (state && !st.on) { st.on = true; localStorage.setItem("cc-mode", "1"); }
+      // Take over the screen only when the host moves the game on (from this device or the phone remote):
+      // never for fans registering or answering, so a lecture question being presented stays on screen.
+      const sig = hostSig(state), moved = st.hostSig !== null && sig !== st.hostSig;
+      st.hostSig = sig;
+      if (state && !st.on && moved) { st.on = true; localStorage.setItem("cc-mode", "1"); }
       if (st.on) { if (st.data) st.data.game = state; void load(); } else st.render();
     },
     // Called by the live engine's console render. Returns true when the game owns the console.
