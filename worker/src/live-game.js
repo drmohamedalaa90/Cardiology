@@ -32,7 +32,8 @@ const bankedPrize = (level) => (level > 1 ? LADDER[level - 2] : 0);
 function prizeOf(g) {
   if (g.status === "won") return LADDER[14];
   if (g.status === "lost") return safePrize(g.level);
-  if (g.status === "playing" && g.answer_state === "correct") return LADDER[g.level - 1];
+  // After a correct answer the coins of that level are won: playing on or withdrawing keeps them.
+  if (["playing", "walked", "ended"].includes(g.status) && g.answer_state === "correct") return LADDER[g.level - 1];
   if (["walked", "ended", "playing"].includes(g.status)) return bankedPrize(g.level);
   return 0;
 }
@@ -191,6 +192,17 @@ async function nextQuestion(sql, eventId, ep, stars, level, exclude = []) {
   return pickQuestion(sql, eventId, stars, [...exclude, ...(await reserved(sql, eventId, ep, slot))]);
 }
 
+// Withdraw: the competitor stops and keeps the coins already won. Allowed while a question is open
+// (before locking: keeps the previous level) or right after a correct answer (keeps this level).
+async function walkAway(sql, g) {
+  if (g?.status !== "playing" || !["open", "correct"].includes(g.answer_state)) return ["not_open", "Withdraw before locking an answer, or after a correct answer."];
+  const scored = (g.scored_questions || []).map(String);
+  if (g.answer_state === "open" && g.question_id && !scored.includes(String(g.question_id))) scored.push(String(g.question_id));
+  await sql`UPDATE public.live_games SET status = 'walked', help = '{}'::jsonb, closes_at = NULL,
+      scored_questions = ${sql.json(scored)}, updated_at = now() WHERE id = ${g.id} AND status = 'playing'`;
+  return null;
+}
+
 async function closeVote(sql, g) {
   const rows = await sql`SELECT selected, count(*)::int AS n FROM public.live_game_fan_answers WHERE game_id = ${g.id} AND question_id = ${g.question_id} GROUP BY selected`;
   const counts = [0, 1, 2, 3].map((i) => rows.find((r) => r.selected === i)?.n || 0);
@@ -313,9 +325,8 @@ export async function gameGuest({ sql, env, origin, reply, body, event, guest, m
       WHERE id = ${g.id} AND answer_state = 'open'`;
   } else if (action === "game_walk") {
     if (!isContestant) return fail("not_contestant", "Only the player in the hot seat can stop.", 403);
-    if (g.status !== "playing" || g.answer_state !== "open") return fail("not_open", "You can stop only before locking an answer.");
-    await sql`UPDATE public.live_games SET status = 'walked', help = '{}'::jsonb, closes_at = NULL,
-        scored_questions = ${sql.json([...(g.scored_questions || []), String(g.question_id)])}, updated_at = now() WHERE id = ${g.id}`;
+    const err = await walkAway(sql, g);
+    if (err) return fail(...err);
   } else if (action === "game_help") {
     if (!isContestant) return fail("not_contestant", "Only the player in the hot seat uses helps.", 403);
     const err = await useHelp(sql, ep, event, g, String(body.type || ""), String(body.friend_id || ""));
@@ -553,6 +564,10 @@ export async function gameAdmin({ sql, env, origin, reply, body, event, method }
           const help = g.help?.type === "audience" && g.help.open ? await closeVote(sql, g) : g.help || {};
           await sql`UPDATE public.live_games SET answer = ${selected}, answer_state = 'locked', help = ${sql.json(help)},
               closes_at = CASE WHEN closes_at IS NULL OR closes_at > now() - interval '2 seconds' THEN now() - interval '2 seconds' ELSE closes_at END, updated_at = now() WHERE id = ${g.id}`;
+        } else if (action === "game_walk") {
+          // The competitor withdraws (said it aloud): they keep the coins already won.
+          const err = await walkAway(sql, g);
+          if (err) return fail(...err);
         } else if (action === "game_help") {
           // The host uses a help for the competitor (they asked for it aloud).
           const err = await useHelp(sql, ep, event, g, String(body.type || ""), String(body.friend_id || ""), body.friend_name);

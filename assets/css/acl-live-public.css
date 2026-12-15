@@ -527,3 +527,11 @@
 @keyframes lp-dot{70%{box-shadow:0 0 0 8px rgba(224,72,72,0)}100%{box-shadow:0 0 0 0 rgba(224,72,72,0)}}
 .lp-view-lecture #lpGame{display:none!important}
 @media (prefers-reduced-motion:reduce){.lp-dot{animation:none}}
+/* Ask a friend: name search */
+.cc-fq{display:block;width:100%;box-sizing:border-box;margin:6px 0 2px;padding:8px 12px;border-radius:999px;border:1.5px solid #b9c4ea;background:#0b1450;color:#fff;font:inherit;font-size:16px}
+.cc-fq::placeholder{color:#9fb0e8}
+.cc-fq:focus{outline:none;border-color:#ffcf5a;box-shadow:0 0 0 3px rgba(255,207,90,.25)}
+.cc-friendlist{max-height:34vh;overflow-y:auto}
+.cc-fnone:empty{display:none}
+.cc-fnone{width:100%;color:#ffcf5a;font-size:.9em}
+.cc-walkbtn{display:block;margin-top:8px;border-color:#ffcf5a!important;color:#ffcf5a!important}

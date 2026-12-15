@@ -3,8 +3,8 @@
 // and a star-rated question bank (questions 1-3 one star ... 13-15 five stars).
 // Admin: stage (projector), step-by-step controls and the question bank.
 // Guests: register, speed question, hot seat with helps, fan answers, friend answer.
-import { parsePastedQuestion } from "./acl-live-core.js?v=20261215s";
-import { askConfirm, askText } from "./acl-dialog.js?v=20261215s";
+import { parsePastedQuestion } from "./acl-live-core.js?v=20261215t";
+import { askConfirm, askText } from "./acl-dialog.js?v=20261215t";
 
 export const LADDER = [100, 200, 300, 500, 1000, 2000, 5000, 10000, 25000, 50000, 100000, 250000, 500000, 750000, 1000000];
 const CHECKPOINTS = [5, 10];
@@ -36,13 +36,27 @@ const audio = () => {
   return ac;
 };
 document.addEventListener("pointerdown", () => { if (ac) audio(); }, { passive: true });
+// Every sound goes through one master: a strong boost for big rooms and projectors, then a limiter
+// so the loud parts never distort. The music bus gets an extra lift so it is as present as the effects.
+let master = null;
+const BOOST = 3.2, MUSIC_LIFT = 2.4;
+function out() {
+  const a = audio(); if (!a) return null;
+  if (!master) {
+    const lim = a.createDynamicsCompressor();
+    lim.threshold.value = -8; lim.knee.value = 4; lim.ratio.value = 20; lim.attack.value = 0.002; lim.release.value = 0.2;
+    master = a.createGain(); master.gain.value = BOOST;
+    master.connect(lim).connect(a.destination);
+  }
+  return master;
+}
 function tone(freq, start, dur, { type = "triangle", vol = 0.18, slide = 0 } = {}) {
   const a = audio(); if (!a || muted) return;
   const t = a.currentTime + start, o = a.createOscillator(), g = a.createGain();
   o.type = type; o.frequency.setValueAtTime(freq, t);
   if (slide) o.frequency.exponentialRampToValueAtTime(freq * slide, t + dur);
   g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-  o.connect(g).connect(a.destination); o.start(t); o.stop(t + dur + 0.05);
+  o.connect(g).connect(out()); o.start(t); o.stop(t + dur + 0.05);
 }
 const chord = (notes, start, dur, opts) => notes.forEach((f) => tone(f, start, dur, opts));
 const SOUND = {
@@ -93,7 +107,7 @@ const SOUND = {
     const t = a.currentTime + 0.03, s = a.createBufferSource(), f = a.createBiquadFilter(), g = a.createGain();
     s.buffer = noise(); f.type = "bandpass"; f.Q.value = 1.4; f.frequency.setValueAtTime(400, t); f.frequency.exponentialRampToValueAtTime(3500, t + 0.35);
     g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.12, t + 0.08); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.4);
-    s.connect(f).connect(g).connect(a.destination); s.start(t); s.stop(t + 0.45);
+    s.connect(f).connect(g).connect(out()); s.start(t); s.stop(t + 0.45);
     tone(880, 0.32, 0.12, { type: "sine", vol: 0.1 });
   },
   // A reply arrives (expert message or the friend's answer).
@@ -104,7 +118,7 @@ const SOUND = {
     const t0 = a.currentTime + 0.05;
     const f1 = a.createBiquadFilter(), f2 = a.createBiquadFilter(), g = a.createGain();
     f1.type = f2.type = "bandpass"; f1.frequency.value = 480; f1.Q.value = 5; f2.frequency.value = 820; f2.Q.value = 7;
-    g.gain.value = 1; f1.connect(g); f2.connect(g); g.connect(a.destination);
+    g.gain.value = 1; f1.connect(g); f2.connect(g); g.connect(out());
     for (let i = 0; i < 16; i++) {
       const o = a.createOscillator(), v = a.createGain(), s = t0 + Math.random() * 0.14, f = 130 + Math.random() * 170;
       o.type = "sawtooth"; o.frequency.setValueAtTime(f * 1.06, s); o.frequency.exponentialRampToValueAtTime(f * 0.86, s + 1.9);
@@ -114,7 +128,7 @@ const SOUND = {
     const n = a.createBufferSource(), nf = a.createBiquadFilter(), ng = a.createGain();
     n.buffer = noise(); nf.type = "bandpass"; nf.frequency.value = 650; nf.Q.value = 1.2;
     ng.gain.setValueAtTime(0.0001, t0); ng.gain.exponentialRampToValueAtTime(0.05, t0 + 0.3); ng.gain.exponentialRampToValueAtTime(0.0001, t0 + 1.9);
-    n.connect(nf).connect(ng).connect(a.destination); n.start(t0); n.stop(t0 + 2);
+    n.connect(nf).connect(ng).connect(out()); n.start(t0); n.stop(t0 + 2);
     [[196, 0.42], [185, 0.42], [174.6, 0.42], [164.8, 1.5]].reduce((at, [f, d], i) => { brass(f, t0 + at, d, 0.07, i === 3 ? 6 : 0); return at + d + 0.04; }, 1.7);
   }
 };
@@ -134,7 +148,7 @@ function note(freq, t, dur, { type = "triangle", vol = 0.1, dest = null, cutoff 
   g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + Math.min(0.03, dur / 3)); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
   let node = o.connect(g);
   if (cutoff) { const f = a.createBiquadFilter(); f.type = "lowpass"; f.frequency.value = cutoff; node = node.connect(f); }
-  node.connect(dest || a.destination); o.start(t); o.stop(t + dur + 0.05);
+  node.connect(dest || out()); o.start(t); o.stop(t + dur + 0.05);
 }
 function brass(freq, t, dur, vol, vibrato = 0) {
   const a = audio(); if (!a || muted) return;
@@ -143,7 +157,7 @@ function brass(freq, t, dur, vol, vibrato = 0) {
   f.type = "lowpass"; f.frequency.setValueAtTime(500, t); f.frequency.linearRampToValueAtTime(2600, t + 0.08); f.frequency.linearRampToValueAtTime(1500, t + dur);
   g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.06); g.gain.setValueAtTime(vol, t + dur * 0.7); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
   if (vibrato) { const l = a.createOscillator(), lg = a.createGain(); l.frequency.value = vibrato; lg.gain.value = freq * 0.03; l.connect(lg); lg.connect(o.frequency); lg.connect(o2.frequency); l.start(t + 0.3); l.stop(t + dur); }
-  o.connect(f); o2.connect(f); f.connect(g).connect(a.destination);
+  o.connect(f); o2.connect(f); f.connect(g).connect(out());
   o.start(t); o2.start(t); o.stop(t + dur + 0.05); o2.stop(t + dur + 0.05);
 }
 function timpani(t, roll) {
@@ -152,7 +166,7 @@ function timpani(t, roll) {
     const o = a.createOscillator(), g = a.createGain(), v = 0.05 + (x / roll) * 0.2;
     o.type = "sine"; o.frequency.setValueAtTime(95, t + x); o.frequency.exponentialRampToValueAtTime(70, t + x + 0.25);
     g.gain.setValueAtTime(0.0001, t + x); g.gain.exponentialRampToValueAtTime(v, t + x + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t + x + 0.3);
-    o.connect(g).connect(a.destination); o.start(t + x); o.stop(t + x + 0.35);
+    o.connect(g).connect(out()); o.start(t + x); o.stop(t + x + 0.35);
   }
 }
 const MUSIC = (() => {
@@ -191,7 +205,7 @@ const MUSIC = (() => {
   }
   function start(kind) {
     const a = audio(); if (!a) return;
-    bus = a.createGain(); bus.gain.setValueAtTime(0.0001, a.currentTime); bus.gain.exponentialRampToValueAtTime(1, a.currentTime + 0.6); bus.connect(a.destination);
+    bus = a.createGain(); bus.gain.setValueAtTime(0.0001, a.currentTime); bus.gain.exponentialRampToValueAtTime(MUSIC_LIFT, a.currentTime + 0.6); bus.connect(out());
     step = 0; nextAt = a.currentTime + 0.1;
     if (kind === "suspense") {
       const f = a.createBiquadFilter(), g = a.createGain();
@@ -262,6 +276,37 @@ export function fitInto(box, inner, { min = 0.5, space = null } = {}) {
   const over = space === null ? box.scrollHeight - box.clientHeight : 0;
   if (over > 1 && z > min) { z = Math.max(min, Math.floor(z * (1 - (over + 2) / box.scrollHeight) * 1000) / 1000); inner.style.zoom = String(z); }
   inner.dataset.zoom = String(z);
+}
+
+/* ---------- ask a friend: search by name ---------- */
+const normName = (v) => String(v || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim();
+const friendSearchHtml = (id, q) => `<input type="search" id="${id}" class="cc-fq" data-fq placeholder="🔍 Search a name…" value="${esc(q || "")}" autocomplete="off" enterkeyhint="search">`;
+const friendBtn = (attr, p) => `<button type="button" ${attr}="${p.id}" data-fname="${esc(normName(p.name))}">${esc(p.name)}</button>`;
+// Hides the names that do not match; the stage friend and Cancel stay. Enter picks the only match.
+function filterFriends(root, q) {
+  const words = normName(q).split(" ").filter(Boolean);
+  root?.querySelectorAll("[data-fq]").forEach((inp) => {
+    const box = inp.parentElement;
+    let shown = 0;
+    box.querySelectorAll("[data-fname]").forEach((b) => {
+      const name = b.dataset.fname, ok = words.every((w) => name.includes(w));
+      b.style.display = ok ? "" : "none"; if (ok) shown++;
+    });
+    let none = box.querySelector(".cc-fnone");
+    if (!none) { none = document.createElement("span"); none.className = "cc-fnone"; box.querySelector("[data-fname]")?.parentElement.prepend(none); }
+    none.textContent = shown || !words.length ? "" : "No registered player with that name.";
+  });
+}
+function friendEnter(e) {
+  if (e.key !== "Enter" || !e.target.matches?.("[data-fq]")) return;
+  e.preventDefault();
+  const vis = [...e.target.parentElement.querySelectorAll("[data-fname]")].filter((b) => b.style.display !== "none");
+  if (vis.length === 1) vis[0].click();
+}
+// Puts the focus (and caret) back in a search box after a redraw.
+function refocus(id) {
+  const el = id && document.getElementById(id); if (!el || document.activeElement === el) return;
+  el.focus({ preventScroll: true }); try { el.setSelectionRange(el.value.length, el.value.length); } catch {}
 }
 
 /* ---------- cinematic moments (welcome, expert chat, friend call) ----------
@@ -363,7 +408,7 @@ function helpBox(g, { forAdmin = false } = {}) {
   if (h.type === "expert") return `<div class="cc-box">${ICONS.expert}<p>${h.done ? `<b>The expert:</b> ${h.answer !== null && h.answer !== undefined ? `<strong class="cc-say">${L[h.answer]}</strong> ` : ""}${esc(h.tip || "")}` : `<b>Asking the expert…</b>${forAdmin ? " Type the tip below." : ""}`}</p></div>`;
   return "";
 }
-const resultTitle = (g) => (g.status === "won" ? "Top prize!" : g.status === "walked" ? "Walked away with" : "Leaves with");
+const resultTitle = (g) => (g.status === "won" ? "Top prize!" : g.status === "walked" ? "Withdrew with" : "Leaves with");
 
 /* ---------- clocks, stars, standings ---------- */
 let offset = 0; // server time minus this device's time
@@ -513,7 +558,7 @@ export function createGameAdmin({ api, joinHtml }) {
     if (!canAct) st.friendPick = false;
     const friends = players.filter((p) => p.id !== g.contestant?.id);
     const friendBox = st.friendPick && canAct ? `<div class="cc-box cc-friendpick">${ICONS.friend}<div><p><b>Ask a friend:</b> who does ${esc(g.contestant?.name || "the competitor")} call?</p>
-        <div class="cc-friendlist">${friends.length ? friends.map((p) => `<button type="button" data-cc-friend="${p.id}">${esc(p.name)}</button>`).join("") : "<span>No other registered players.</span>"}<button type="button" data-cc="friendstage">🎤 Someone on the stage</button><button type="button" class="ghost" data-cc="friendcancel">Cancel</button></div></div></div>` : "";
+        ${friends.length ? friendSearchHtml("ccFriendQS", st.friendQ) : ""}<div class="cc-friendlist">${friends.length ? friends.map((p) => friendBtn("data-cc-friend", p)).join("") : "<span>No other registered players.</span>"}<button type="button" data-cc="friendstage">🎤 Someone on the stage</button><button type="button" class="ghost" data-cc="friendcancel">Cancel</button></div></div></div>` : "";
     return `<div class="cc-stage cc-play">${g.status === "won" || g.status === "walked" ? confettiHtml() : ""}<div class="cc-main">
         <div class="cc-top">${helpsHtml(g, { clickable: canAct && !helpRunning })}<div class="cc-player"><span>Episode ${ep.number} · in the hot seat</span><strong>${esc(g.contestant?.name || "")}</strong></div></div>
         ${ended ? `<div class="cc-final">${COIN}<span>${resultTitle(g)}</span><strong>${fmt(g.prize)}</strong><em>CardioCoins</em></div>` : ""}
@@ -553,8 +598,9 @@ export function createGameAdmin({ api, joinHtml }) {
       const h = g.help || {};
       if (h.type === "audience" && h.open) x += b("audienceclose", "📊 Show vote");
       if (h.type && h.done) x += b("helpclear", "Hide help box");
+      if (g.banked > 0) x += b("walk", "💰 Withdraw");
     } else if (g.answer_state === "locked") x = b("reveal", "🎬 Reveal");
-    else if (g.answer_state === "correct" && g.level < 15) x = b("next", "▶ Question " + (g.level + 1));
+    else if (g.answer_state === "correct" && g.level < 15) x = b("next", "▶ Question " + (g.level + 1)) + b("walk", "💰 Withdraw");
     return `<div class="cc-pctl">${x}<button type="button" data-cc="sound" title="Sound">${muted ? "🔇" : "🔊"}</button></div>`;
   }
 
@@ -585,7 +631,7 @@ export function createGameAdmin({ api, joinHtml }) {
       const t = ep.timers;
       const timerLine = `<p class="cc-note">Episode <b>${ep.number}</b> · ⚡ ${t.speed}s · 👥 fans ${t.fan}s · 📊 vote ${t.vote}s <button type="button" class="cc-link" data-cc="timersopen">Edit timers</button> · <button type="button" class="cc-link is-danger" data-cc="reset">↺ Reset episode</button></p>${st.timersOpen ? timersForm(ep) : ""}${planLine()}`;
       if (!g || ["won", "lost", "walked", "ended"].includes(g.status)) {
-        step = (g && g.contestant ? `<p>${esc(g.contestant.name)} ${g.status === "won" ? "won" : g.status === "walked" ? "walked away with" : "leaves with"} <b>${fmt(g.prize)}</b> CardioCoins.</p>` : `<p><b>${players.length}</b> registered.</p>`) +
+        step = (g && g.contestant ? `<p>${esc(g.contestant.name)} ${g.status === "won" ? "won" : g.status === "walked" ? "withdrew with" : "leaves with"} <b>${fmt(g.prize)}</b> CardioCoins.</p>` : `<p><b>${players.length}</b> registered.</p>`) +
           `<button type="button" class="primary" data-cc="speed">⚡ Next competitor: speed question</button>${pickPlayer("Or choose the competitor")}` +
           `<p class="cc-note"><button type="button" class="cc-link" data-cc="playersopen">${st.playersOpen ? "▾ Hide registered players" : `▸ Manage registered players (${players.length})`}</button></p>` +
           (st.playersOpen ? `<div class="cc-form cc-players"><div class="cc-player-list">${players.map((p) => `<span>${esc(p.name)}<button type="button" data-cc-unreg="${p.id}" title="Remove ${esc(p.name)}" aria-label="Remove ${esc(p.name)}">×</button></span>`).join("") || "<em>Nobody has registered yet.</em>"}</div>
@@ -602,10 +648,11 @@ export function createGameAdmin({ api, joinHtml }) {
         step = `<p>Question <b>${g.level}</b> ${starsHtml(starsFor(g.level))} for ${fmt(LADDER[g.level - 1])} · key <b>${L[d.key] ?? "?"}</b> <small>(only you see this)</small></p>`;
         if (d.audience && !["correct", "wrong"].includes(g.answer_state)) step += `<p class="cc-note">👥 Fans so far: ${d.audience.map((n, i) => `${L[i]} ${n}`).join(" · ")} ${g.answer_state === "open" ? clockHtml(g.closes_at) : ""}</p>`;
         if (g.answer_state === "open") {
-          step += `<p class="cc-note">Waiting for ${esc(g.contestant?.name || "")} to lock an answer on their phone. Or lock it for them:</p><div class="cc-row">${L.map((x, i) => `<button type="button" data-cc-lock="${i}" ${g.question?.options[i] === null ? "disabled" : ""}>${x}</button>`).join("")}</div>`;
+          step += `<p class="cc-note">Waiting for ${esc(g.contestant?.name || "")} to lock an answer on their phone. Or lock it for them:</p><div class="cc-row">${L.map((x, i) => `<button type="button" data-cc-lock="${i}" ${g.question?.options[i] === null ? "disabled" : ""}>${x}</button>`).join("")}</div>` +
+            (g.banked > 0 ? `<button type="button" class="ghost cc-walkbtn" data-cc="walk">💰 ${esc(g.contestant?.name || "Competitor")} withdraws: keeps ${fmt(g.banked)}</button>` : "");
           const running = !!(h.type && !h.done);
           step += `<p class="cc-note">Helps (tap to use one for ${esc(g.contestant?.name || "the competitor")}):</p><div class="cc-ctl-helps">${helpsHtml(g, { clickable: !running })}</div>`;
-          if (st.friendPick && !running) step += `<div class="cc-form"><p><b>📞 Who is the friend?</b></p><div class="cc-friendlist">${players.filter((p) => p.id !== g.contestant?.id).map((p) => `<button type="button" data-cc-friend="${p.id}">${esc(p.name)}</button>`).join("")}
+          if (st.friendPick && !running) step += `<div class="cc-form"><p><b>📞 Who is the friend?</b></p>${friendSearchHtml("ccFriendQ", st.friendQ)}<div class="cc-friendlist">${players.filter((p) => p.id !== g.contestant?.id).map((p) => friendBtn("data-cc-friend", p)).join("")}
               <button type="button" data-cc="friendstage">🎤 Someone on the stage</button><button type="button" class="ghost" data-cc="friendcancel">Cancel</button></div></div>`;
           if (h.type === "audience" && h.open) step += `<button type="button" class="primary" data-cc="audienceclose">Show the vote now</button>`;
           const letters = (attr, on) => `<div class="cc-row cc-letters">${L.map((x, i) => g.question?.options[i] === null ? "" : `<button type="button" ${attr}="${i}" class="${on === i ? "on" : ""}">${x}</button>`).join("")}</div>`;
@@ -616,7 +663,8 @@ export function createGameAdmin({ api, joinHtml }) {
               <button type="button" class="primary" data-cc="friendsend" ${st.friendAns === null ? "disabled" : ""}>Show the answer on the screen ➤</button></div>`;
           if (h.type && h.done) step += `<button type="button" class="ghost" data-cc="helpclear">Hide the help box</button>`;
         } else if (g.answer_state === "locked") step += `<p>Final answer: <b>${L[g.answer]}</b></p><button type="button" class="primary" data-cc="reveal">🎬 Reveal</button>`;
-        else if (g.answer_state === "correct") step += g.level < 15 ? `<p>✓ Correct!</p><button type="button" class="primary" data-cc="next">▶ Question ${g.level + 1} ${starsHtml(starsFor(g.level + 1))}</button>` : "";
+        else if (g.answer_state === "correct") step += g.level < 15 ? `<p>✓ Correct!</p><button type="button" class="primary" data-cc="next">▶ Question ${g.level + 1} ${starsHtml(starsFor(g.level + 1))}</button>
+          <button type="button" class="ghost cc-walkbtn" data-cc="walk">💰 ${esc(g.contestant?.name || "Competitor")} withdraws: keeps ${fmt(g.banked)}</button>` : "";
       }
       step = timerLine + step;
     }
@@ -733,7 +781,7 @@ export function createGameAdmin({ api, joinHtml }) {
     if (t.dataset.ccLock !== undefined) { const x = L[t.dataset.ccLock]; if (await askConfirm(`Lock answer ${x} for ${g?.contestant?.name || "the competitor"}?`, { title: `Final answer ${x}?`, icon: "🔒", ok: `Lock ${x}` })) await call({ action: "game_lock", selected: Number(t.dataset.ccLock) }); return; }
     if (t.dataset.help) {
       const h = t.dataset.help;
-      if (h === "friend") { st.friendPick = true; st.render(); return; }
+      if (h === "friend") { st.friendPick = true; st.friendQ = ""; st.render(); return; }
       if (!await askConfirm(`Use it for ${g?.contestant?.name || "the competitor"}? Each help works once.`, { title: HELP_NAMES[h], icon: "🛟", ok: "Use it" })) return;
       audio(); await call({ action: "game_help", type: h });
       return;
@@ -750,6 +798,11 @@ export function createGameAdmin({ api, joinHtml }) {
       if (st.friendAns === null) return;
       const sure = Number($("ccSure")?.value ?? st.friendSure);
       await call({ action: "game_friend_answer", selected: st.friendAns, sure }); return;
+    }
+    if (a === "walk") {
+      const g = S()?.game; if (!g) return;
+      if (!await askConfirm(`${g.contestant?.name || "The competitor"} stops playing and keeps ${fmt(g.banked)} CardioCoins.`, { title: "Withdraw and take the coins?", icon: "💰", ok: "Withdraw" })) return;
+      await call({ action: "game_walk" }); return;
     }
     if (a === "friendcancel") { st.friendPick = false; st.render(); return; }
     if (t.dataset.ccEdit) { const q = st.data.questions.find((x) => x.id === t.dataset.ccEdit); st.editing = { ...q, options: [...q.options] }; st.render(); return; }
@@ -847,6 +900,7 @@ export function createGameAdmin({ api, joinHtml }) {
     } catch (err) { status.textContent = err.message; }
   }
   function onInput(e) {
+    if (e.target.matches?.("[data-fq]")) { st.friendQ = e.target.value; filterFriends(e.target.parentElement.parentElement, st.friendQ); return; }
     if (e.target.id === "ccSure") { st.friendSure = Number(e.target.value); const o = e.target.parentElement.querySelector("output"); if (o) o.textContent = st.friendSure + "%"; return; }
     const pi = e.target.dataset?.ccPlan;
     if (pi !== undefined && st.planEdit) {
@@ -900,6 +954,7 @@ export function createGameAdmin({ api, joinHtml }) {
         box.addEventListener("click", (e) => { if (st.on && e.target.closest("#hlpBank, #hlpLive")) void onClick(e); });
         box.addEventListener("submit", (e) => { if (st.on) void onSubmit(e); }, true);
         box.addEventListener("input", (e) => { if (st.on) onInput(e); }, true);
+        box.addEventListener("keydown", (e) => { if (st.on) friendEnter(e); }, true);
         box.addEventListener("toggle", (e) => { if (st.on) onToggle(e); }, true);
         const refit = () => { if (st.on) requestAnimationFrame(() => st.fit()); };
         addEventListener("resize", refit); document.addEventListener("fullscreenchange", refit);
@@ -919,19 +974,20 @@ export function createGameAdmin({ api, joinHtml }) {
       $("hlpConsole")?.classList.toggle("cc-remote-on", remote);
       const stage = remote ? remoteHtml() : `<div class="cc-fit">${stageHtml()}${presenter ? presenterControls() : ""}</div>`;
       const sig = stripAnimT(stage).replace(/<span class="cc-clock[^"]*"( data-until="\d+")>[^<]*<\/span>/g, "<span$1></span>");
-      if (sig !== st.lastStage || !live.querySelector(remote ? ":scope > .cc-remote" : ":scope > .cc-fit")) { live.innerHTML = stage; st.lastStage = sig; }
+      const focused = document.activeElement?.id;
+      if (sig !== st.lastStage || !live.querySelector(remote ? ":scope > .cc-remote" : ":scope > .cc-fit")) { live.innerHTML = stage; st.lastStage = sig; filterFriends(live, st.friendQ); if (focused === "ccFriendQS") refocus(focused); }
       // Keep what the host is typing (edit form, paste box, timers, expert tip) when live updates arrive.
       const ctl = controlsHtml();
       const ctlSig = ctl.replace(/<span class="cc-clock[^"]*"( data-until="\d+")>[^<]*<\/span>/g, "<span$1></span>");
       if (ctlSig === st.lastCtl && bank.querySelector(":scope > .cc-ctl")) { musicFor(S()); st.fit(); return true; }
       st.lastCtl = ctlSig;
-      const saved = ["ccForm", "ccPaste", "ccTip", "ccSure", "ccSpeedS", "ccFanS", "ccVoteS", "ccPlanEp", "ccPlanSlot"].map((id) => $(id)).filter(Boolean);
-      const focused = document.activeElement?.id;
+      const saved = ["ccForm", "ccPaste", "ccTip", "ccSure", "ccFriendQ", "ccSpeedS", "ccFanS", "ccVoteS", "ccPlanEp", "ccPlanSlot"].map((id) => $(id)).filter(Boolean);
       const scroll = bank.scrollTop;
       bank.innerHTML = ctl;
       saved.forEach((el) => { const fresh = $(el.id); if (fresh && fresh !== el) fresh.replaceWith(el); });
       bank.scrollTop = scroll;
       if (focused) $(focused)?.focus({ preventScroll: true });
+      filterFriends(bank, st.friendQ);
       musicFor(S());
       st.fit();
       return true;
@@ -994,12 +1050,13 @@ export function createGameGuest({ api, host }) {
     if (isMe) {
       if (g.answer_state === "open") {
         const helps = helpsHtml(g, { clickable: !(h.type && !h.done) });
-        const friendPick = st.friendPicking ? `<div class="cc-friends"><p>Choose a friend (registered players):</p>${ep.players.filter((p) => p.id !== me.id).map((p) => `<button type="button" data-friend="${p.id}">${esc(p.name)}</button>`).join("") || "<p>No other registered players.</p>"}<button type="button" class="ghost" data-g="nofriend">Cancel</button></div>` : "";
+        const friendPick = st.friendPicking ? `<div class="cc-friends"><p>Choose a friend (registered players):</p>${friendSearchHtml("ccFriendQG", st.friendQ)}<div class="cc-friendlist">${ep.players.filter((p) => p.id !== me.id).map((p) => friendBtn("data-friend", p)).join("") || "<p>No other registered players.</p>"}</div><button type="button" class="ghost" data-g="nofriend">Cancel</button></div>` : "";
         return head + helps + friendPick + stageHelpHtml(g, { phone: true }) + q + answersHtml(g, { clickable: "data-pickans", pick: st.pick }) +
           `<button type="button" class="cc-cta" data-g="lock" ${st.pick === null || st.busy ? "disabled" : ""}>Final answer${st.pick !== null ? ": " + L[st.pick] : ""}</button>
-           <button type="button" class="cc-walk" data-g="walk">Stop and keep ${fmt(g.banked)} CardioCoins</button>${msg}`;
+           ${g.banked > 0 ? `<button type="button" class="cc-walk" data-g="walk">💰 Withdraw and keep ${fmt(g.banked)} CardioCoins</button>` : ""}${msg}`;
       }
-      return head + safeHelpsHtml(g, { phone: true }) + stageHelpHtml(g, { phone: true }) + q + answersHtml(g) + `<p class="cc-sub">${g.answer_state === "locked" ? "🔒 Locked. Watch the screen…" : g.answer_state === "correct" ? `✓ Correct! You have ${fmt(LADDER[g.level - 1])} CardioCoins.` : ""}</p>`;
+      return head + safeHelpsHtml(g, { phone: true }) + stageHelpHtml(g, { phone: true }) + q + answersHtml(g) + `<p class="cc-sub">${g.answer_state === "locked" ? "🔒 Locked. Watch the screen…" : g.answer_state === "correct" ? `✓ Correct! You have ${fmt(LADDER[g.level - 1])} CardioCoins.` : ""}</p>` +
+        (g.answer_state === "correct" && g.level < 15 ? `<button type="button" class="cc-walk" data-g="walk">💰 Withdraw now and keep ${fmt(g.banked)} CardioCoins</button><p class="cc-sub">Or wait for the next question.</p>${msg}` : "");
     }
     if (h.type === "friend" && h.friend_id === me.id && !h.done && !st.friendSent[g.question?.id]) {
       const caller = esc(g.contestant?.name || "");
@@ -1023,8 +1080,9 @@ export function createGameGuest({ api, host }) {
     if (!active()) { host.hidden = true; host.innerHTML = ""; st.painted = ""; return; }
     st.painted = paintKey();
     host.hidden = false;
-    const note = document.getElementById("ccNote")?.value;
+    const note = document.getElementById("ccNote")?.value, focused = document.activeElement?.id;
     host.innerHTML = `<section class="cc-phone">${body()}</section>`;
+    filterFriends(host, st.friendQ); if (focused === "ccFriendQG") refocus(focused);
     if (note) { const n = document.getElementById("ccNote"); if (n) n.value = note; }
     fitPhone();
   }
@@ -1036,7 +1094,9 @@ export function createGameGuest({ api, host }) {
     fitInto(host, card, { min: 0.72, space: innerHeight - top - below - 4 });
   }
   addEventListener("resize", () => requestAnimationFrame(fitPhone));
+  host.addEventListener("keydown", friendEnter);
   host.addEventListener("input", (e) => {
+    if (e.target.matches?.("[data-fq]")) { st.friendQ = e.target.value; filterFriends(host, st.friendQ); return; }
     if (e.target.id !== "ccSureG") return;
     st.sure = Number(e.target.value);
     const o = e.target.parentElement.querySelector("output"); if (o) o.textContent = st.sure + "%";
@@ -1049,7 +1109,7 @@ export function createGameGuest({ api, host }) {
     if (t.dataset.pickans !== undefined || t.dataset.friendans !== undefined) { st.pick = Number(t.dataset.pickans ?? t.dataset.friendans); paint(); return; }
     if (t.dataset.friend) { st.friendPicking = false; return send({ action: "game_help", type: "friend", friend_id: t.dataset.friend }); }
     if (t.dataset.help) {
-      if (t.dataset.help === "friend") { st.friendPicking = true; paint(); return; }
+      if (t.dataset.help === "friend") { st.friendPicking = true; st.friendQ = ""; paint(); return; }
       if (!await askConfirm("Each help works once.", { title: `Use “${HELP_NAMES[t.dataset.help]}”?`, icon: "🛟", ok: "Use it" })) return;
       return send({ action: "game_help", type: t.dataset.help });
     }
@@ -1057,7 +1117,7 @@ export function createGameGuest({ api, host }) {
     if (a === "register") return send({ action: "game_register" });
     if (a === "nofriend") { st.friendPicking = false; paint(); return; }
     if (a === "lock" && st.pick !== null) { const pick = st.pick; if (!await askConfirm("Once locked, it cannot be changed.", { title: `Final answer ${L[pick]}?`, icon: "🔒", ok: `Lock ${L[pick]}` })) return; return send({ action: "game_lock", selected: pick }); }
-    if (a === "walk") { if (!await askConfirm(`You leave with ${fmt(g.banked)} CardioCoins.`, { title: "Stop and take the coins?", icon: "💰", ok: "Take the coins" })) return; return send({ action: "game_walk" }); }
+    if (a === "walk") { if (!await askConfirm(`You stop playing and keep ${fmt(g.banked)} CardioCoins.`, { title: "Withdraw and take the coins?", icon: "💰", ok: "Withdraw" })) return; return send({ action: "game_walk" }); }
     if (a === "accept") { st.accepted[g.help.at] = true; paint(); return; }
     if (a === "friendsend" && st.pick !== null) { st.friendSent[g.question.id] = true; return send({ action: "game_friend", selected: st.pick, sure: st.sure, note: document.getElementById("ccNote")?.value || "" }); }
   });
