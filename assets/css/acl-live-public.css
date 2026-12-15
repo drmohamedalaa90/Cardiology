@@ -517,3 +517,13 @@
 .cc-player-list span button{min-height:0!important;width:24px;height:24px;padding:0!important;border:0!important;border-radius:50%!important;background:transparent!important;color:#9b1c24!important;font-size:1.1rem;line-height:1;cursor:pointer}
 .cc-player-list span button:hover{background:#fbe3e5!important}
 .cc-player-list em{opacity:.7}
+/* Attendee phone: switch between CardioCoin and the ordinary lecture questions */
+.lp-tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;width:min(620px,100%);margin:0 auto 10px;padding:4px;border:1px solid #e3cf95;border-radius:16px;background:#fffaf0}
+.lp-tabs[hidden]{display:none}
+.lp-tabs button{position:relative;min-height:42px;border:0;border-radius:12px;background:transparent;color:#6b4706;font:inherit;font-weight:800;font-size:.92rem;cursor:pointer}
+.lp-tabs button[aria-pressed="true"]{background:linear-gradient(135deg,#14207a,#0b1250);color:#f5c542;box-shadow:0 2px 8px rgba(11,18,80,.25)}
+.lp-dot{position:absolute;top:7px;right:10px;width:9px;height:9px;border-radius:50%;background:#e04848;box-shadow:0 0 0 0 rgba(224,72,72,.6);animation:lp-dot 1.4s infinite}
+.lp-dot[hidden]{display:none}
+@keyframes lp-dot{70%{box-shadow:0 0 0 8px rgba(224,72,72,0)}100%{box-shadow:0 0 0 0 rgba(224,72,72,0)}}
+.lp-view-lecture #lpGame{display:none!important}
+@media (prefers-reduced-motion:reduce){.lp-dot{animation:none}}

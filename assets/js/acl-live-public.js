@@ -1,6 +1,6 @@
 // Public live event page: guests join with their name (no ACL account, no login page).
-import { startLive } from "./acl-live-core.js?v=20261215p";
-import { createGameGuest } from "./acl-live-game.js?v=20261215p";
+import { startLive } from "./acl-live-core.js?v=20261215q";
+import { createGameGuest } from "./acl-live-game.js?v=20261215q";
 
 const API = "https://acl-neon-api.drmohamedalaa90.workers.dev";
 const main = document.getElementById("lpMain");
@@ -86,8 +86,28 @@ async function start() {
   if (!state.joined) { showJoin(state.event); return; }
   eventInfo = state.event; myName = state.name;
   document.title = eventInfo.title + " · ACL Live";
-  main.innerHTML = `<div id="lpGame" class="lp-live" hidden></div><div id="lpLive" class="lp-live"></div>`;
+  main.innerHTML = `<nav id="lpTabs" class="lp-tabs" hidden aria-label="Choose what to answer">
+      <button type="button" data-tab="game">🏆 CardioCoin<i class="lp-dot" hidden></i></button><button type="button" data-tab="lecture">🗳 Lecture questions</button></nav>
+    <div id="lpGame" class="lp-live" hidden></div><div id="lpLive" class="lp-live"></div>`;
   const game = createGameGuest({ api, host: document.getElementById("lpGame") });
+  // While a CardioCoin episode runs, the attendee can switch to the ordinary lecture questions and back.
+  const tabs = document.getElementById("lpTabs"), viewKey = "lp-view:" + code;
+  let view = sessionStorage.getItem(viewKey) === "lecture" ? "lecture" : "game", seenQ = "";
+  const syncTabs = () => {
+    const on = game.memberOverride();
+    if (on && game.urgent()) view = "game"; // called to the hot seat or as a friend: back to the game
+    tabs.hidden = !on;
+    main.classList.toggle("lp-view-lecture", on && view === "lecture");
+    tabs.querySelectorAll("[data-tab]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.tab === view)));
+    const q = game.questionKey();
+    if (view === "game") seenQ = q;
+    tabs.querySelector(".lp-dot").hidden = !(view === "lecture" && q && q !== seenQ);
+  };
+  tabs.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-tab]"); if (!b) return;
+    view = b.dataset.tab; sessionStorage.setItem(viewKey, view);
+    syncTabs(); live.render(); scrollTo({ top: 0 });
+  });
   const host = document.getElementById("lpLive");
   host.addEventListener("click", (e) => {
     if (!e.target.closest("[data-leave]")) return;
@@ -95,8 +115,8 @@ async function start() {
     location.reload();
   });
   const live = await startLive({ api, key: "event-" + eventInfo.id, mode: "page", memberHost: host, waitingHtml, sessionWord: "LECTURE", mediaToken: async () => "",
-    onGame: (g, now) => game.onGame(g, now), memberOverride: () => game.memberOverride() });
-  game.attach({ render: () => live.render() });
+    onGame: (g, now) => game.onGame(g, now), memberOverride: () => game.memberOverride() && view === "game" });
+  game.attach({ render: () => { syncTabs(); live.render(); } });
   // If the live connection drops, keep the game fresh by asking now and then.
   setInterval(() => { if (document.visibilityState === "visible" && !live.isLive()) void game.refresh(); }, 6000);
 }
