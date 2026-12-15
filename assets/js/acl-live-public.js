@@ -1,6 +1,6 @@
 // Public live event page: guests join with their name (no ACL account, no login page).
-import { startLive } from "./acl-live-core.js?v=20261215q";
-import { createGameGuest } from "./acl-live-game.js?v=20261215q";
+import { startLive } from "./acl-live-core.js?v=20261215r";
+import { createGameGuest } from "./acl-live-game.js?v=20261215r";
 
 const API = "https://acl-neon-api.drmohamedalaa90.workers.dev";
 const main = document.getElementById("lpMain");
@@ -87,12 +87,13 @@ async function start() {
   eventInfo = state.event; myName = state.name;
   document.title = eventInfo.title + " · ACL Live";
   main.innerHTML = `<nav id="lpTabs" class="lp-tabs" hidden aria-label="Choose what to answer">
-      <button type="button" data-tab="game">🏆 CardioCoin<i class="lp-dot" hidden></i></button><button type="button" data-tab="lecture">🗳 Lecture questions</button></nav>
+      <button type="button" data-tab="lecture">🗳 Lecture questions</button><button type="button" data-tab="game">🏆 CardioCoin<i class="lp-dot" hidden></i></button></nav>
     <div id="lpGame" class="lp-live" hidden></div><div id="lpLive" class="lp-live"></div>`;
   const game = createGameGuest({ api, host: document.getElementById("lpGame") });
-  // While a CardioCoin episode runs, the attendee can switch to the ordinary lecture questions and back.
-  const tabs = document.getElementById("lpTabs"), viewKey = "lp-view:" + code;
-  let view = sessionStorage.getItem(viewKey) === "lecture" ? "lecture" : "game", seenQ = "";
+  // While a CardioCoin episode runs, the attendee can switch between the lecture questions and the game.
+  // The lecture questions are always the default; the game opens by itself for the hot seat or a friend call.
+  const tabs = document.getElementById("lpTabs");
+  let view = "lecture", seenQ = "";
   const syncTabs = () => {
     const on = game.memberOverride();
     if (on && game.urgent()) view = "game"; // called to the hot seat or as a friend: back to the game
@@ -105,7 +106,7 @@ async function start() {
   };
   tabs.addEventListener("click", (e) => {
     const b = e.target.closest("[data-tab]"); if (!b) return;
-    view = b.dataset.tab; sessionStorage.setItem(viewKey, view);
+    view = b.dataset.tab;
     syncTabs(); live.render(); scrollTo({ top: 0 });
   });
   const host = document.getElementById("lpLive");
