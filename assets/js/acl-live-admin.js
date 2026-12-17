@@ -1,9 +1,9 @@
 // Admin page for public live events: create an event, share its link/QR, run its questions.
 import { supabaseClient } from "./supabase-client.js";
-import { askText, showNotice } from "./acl-dialog.js?v=20261217b";
-import { startLive } from "./acl-live-core.js?v=20261217b";
-import { createGameAdmin } from "./acl-live-game.js?v=20261217b";
-import { createEcgAdmin } from "./acl-live-ecg.js?v=20261217b";
+import { askText, showNotice } from "./acl-dialog.js?v=20261217c";
+import { startLive } from "./acl-live-core.js?v=20261217c";
+import { createGameAdmin } from "./acl-live-game.js?v=20261217c";
+import { createEcgAdmin } from "./acl-live-ecg.js?v=20261217c";
 
 const API = "https://acl-neon-api.drmohamedalaa90.workers.dev";
 const PUBLIC_BASE = new URL("live.html", location.href).href.split("?")[0];
@@ -69,7 +69,8 @@ async function showList() {
       <div class="la-event-main"><small>${new Date(ev.created_at).toLocaleDateString()} · ${ev.guests} joined · ${ev.questions} questions</small><h2>${esc(ev.title)}</h2>
       <div class="la-code"><b>${esc(ev.code)}</b><span>${esc(joinLink(ev.code))}</span></div></div>
       <div class="la-event-actions"><a class="lp-btn" href="?event=${ev.id}">Run ▶</a><button type="button" data-copy="${esc(joinLink(ev.code))}">Copy link</button>
-      <button type="button" data-toggle="${ev.id}" data-open="${ev.is_open ? 1 : 0}">${ev.is_open ? "Close joining" : "Reopen joining"}</button></div></article>`).join("") : '<p class="lp-muted">No events yet.</p>'}</section>`;
+      <button type="button" data-toggle="${ev.id}" data-open="${ev.is_open ? 1 : 0}">${ev.is_open ? "Close joining" : "Reopen joining"}</button>
+      <button type="button" data-edit="${ev.id}">✎ Edit name</button><button type="button" class="la-danger" data-del="${ev.id}">🗑 Delete</button></div></article>`).join("") : '<p class="lp-muted">No events yet.</p>'}</section>`;
   document.getElementById("laCreate").addEventListener("submit", async (e) => {
     e.preventDefault();
     const err = e.currentTarget.querySelector(".lp-error"), button = e.currentTarget.querySelector("button");
@@ -81,6 +82,23 @@ async function showList() {
   });
   main.querySelectorAll("[data-copy]").forEach((b) => b.addEventListener("click", async () => {
     try { await navigator.clipboard.writeText(b.dataset.copy); b.textContent = "Copied ✓"; } catch { await askText("Copy this link:", { title: "Event link", icon: "🔗", value: b.dataset.copy, ok: "Done", cancel: "" }); }
+  }));
+  const byId = (id) => data.events.find((ev) => ev.id === id);
+  main.querySelectorAll("[data-edit]").forEach((b) => b.addEventListener("click", async () => {
+    const ev = byId(b.dataset.edit);
+    const title = await askText("The name participants see on their phones.", { title: "Edit event name", icon: "✎", value: ev.title, ok: "Save", max: 120 });
+    if (title === null || !title.trim() || title.trim() === ev.title) return;
+    try { await call("POST", { action: "update_event", event_id: ev.id, title: title.trim() }); await showList(); }
+    catch (ex) { await showNotice(ex.message, { title: "Could not rename the event", icon: "⚠" }); }
+  }));
+  main.querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", async () => {
+    const ev = byId(b.dataset.del);
+    const code = await askText(`“${ev.title}” is deleted for good with its ${ev.guests} participants, ${ev.questions} questions and all votes, CardioCoin games and ECG quiz results. This cannot be undone.\n\nType the event code ${ev.code} to confirm.`,
+      { title: "Delete this event?", icon: "🗑", ok: "Delete for good", danger: true, placeholder: ev.code, max: 12 });
+    if (code === null) return;
+    if (code.trim().toUpperCase() !== ev.code) { await showNotice("The code did not match, so nothing was deleted.", { title: "Not deleted", icon: "ℹ" }); return; }
+    try { await call("POST", { action: "delete_event", event_id: ev.id, confirm_code: code.trim() }); await showList(); }
+    catch (ex) { await showNotice(ex.message, { title: "Could not delete the event", icon: "⚠" }); }
   }));
   main.querySelectorAll("[data-toggle]").forEach((b) => b.addEventListener("click", async () => {
     b.disabled = true;

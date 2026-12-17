@@ -90,7 +90,10 @@ function publicAttempt(a, quiz, now) {
   // The full review (with the correct diagnoses) only once the quiz has closed for everyone.
   if (a.finished_at && closed) out.review = quiz.questions.map((q, i) => {
     const x = answers.find((r) => r.i === i) || {};
-    return { image: q.image, answer: q.answer, teach: q.teach || "", text: x.text || "", ok: !!x.ok, left: !!x.left, timeout: !!x.timeout };
+    return { image: q.image, answer: q.answer, teach: q.teach || "", text: x.text || "", ok: !!x.ok, left: !!x.left, timeout: !!x.timeout,
+      // A typed answer marked wrong can be sent to the host for a manual review (e.g. a spelling slip).
+      can_appeal: !x.ok && !x.left && !x.timeout && !!x.text && !x.appeal,
+      appeal: x.appeal ? { status: x.appeal.status, reason: x.appeal.reason, note: x.appeal.note || "" } : null };
   });
   return out;
 }
@@ -135,6 +138,21 @@ export async function ecgGuest({ sql, origin, reply, body, event, guest, method 
   }
 
   if (!a) return fail("not_started", "Start the quiz with the passcode first.");
+
+  if (action === "ecg_appeal") {
+    // After the quiz closes, a typed answer marked wrong can be sent to the host with a reason.
+    if (!a.finished_at || phaseOf(quiz, now) !== "closed") return fail("not_yet", "You can ask for a review once the quiz has closed.");
+    const i = Number(body.i), reason = clean(body.reason, 300);
+    if (!reason) return fail("reason_required", "Write why your answer should count.", 400);
+    const x = (a.answers || []).find((r) => r.i === i);
+    if (!x || x.ok || x.left || x.timeout || !x.text) return fail("not_allowed", "Only a typed answer marked wrong can be reviewed.");
+    if (x.appeal) return fail("already_sent", "You already asked for a review of this ECG.");
+    const answers = a.answers.map((r) => (r.i === i ? { ...r, appeal: { reason, at: now, status: "pending" } } : r));
+    const [row] = await sql`UPDATE public.live_ecg_attempts SET answers = ${sql.json(answers)}
+      WHERE event_id = ${event.id} AND guest_id = ${guest.id} RETURNING guest_id::text AS guest_id, *`;
+    return reply(stateFor(quiz, row || a, now, { appealed: true }), 200, origin);
+  }
+
   if (a.finished_at) return reply(stateFor(quiz, a, now, { finished: true }), 200, origin);
   if (!VIEW_RE.test(view)) return fail("invalid_view", "Please reload the page.", 400);
 
@@ -244,7 +262,10 @@ export async function ecgAdmin({ sql, origin, reply, body, event, method }) {
     const guestId = String(body.guest_id || ""), i = Number(body.i);
     const [a] = await sql`SELECT answers FROM public.live_ecg_attempts WHERE event_id = ${event.id} AND guest_id::text = ${guestId}`;
     if (!a) return fail("no_attempt", "This attempt no longer exists.", 404);
-    const answers = (a.answers || []).map((x) => (x.i === i && !x.left && !x.timeout ? { ...x, ok: !!body.ok, marked: true } : x));
+    // Deciding a review request: correct = accepted, wrong = declined (with an optional note for the participant).
+    const note = clean(body.note, 300);
+    const answers = (a.answers || []).map((x) => (x.i === i && !x.left && !x.timeout ? { ...x, ok: !!body.ok, marked: true,
+      ...(x.appeal ? { appeal: { ...x.appeal, status: body.ok ? "accepted" : "declined", note: note || x.appeal.note || "", decided_at: now } } : {}) } : x));
     await sql`UPDATE public.live_ecg_attempts SET answers = ${sql.json(answers)}, score = ${answers.filter((x) => x.ok).length}
       WHERE event_id = ${event.id} AND guest_id::text = ${guestId}`;
   } else if (method === "POST" && action === "ecg_reset_attempt") {

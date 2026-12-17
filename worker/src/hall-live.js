@@ -476,6 +476,16 @@ export async function handleEventAdmin({ request, url, sql, env, origin, reply, 
     await sql`UPDATE public.live_events SET title = ${title}, is_open = ${isOpen} WHERE id = ${event.id}`;
     return reply({ ok: true }, 200, origin);
   }
+  if (body.action === "delete_event") {
+    // Removes the event with everything in it (participants, questions and votes, CardioCoin, ECG quiz).
+    // The host must type the event code, so a stray click can never delete one.
+    if (String(body.confirm_code || "").trim().toUpperCase() !== event.code) return reply({ error: "confirm_code", message: "Type the event code exactly to delete it." }, 400, origin);
+    await sql.begin(async (tx) => {
+      await tx`DELETE FROM public.hall_polls WHERE module_id = ${"event-" + event.id}`;
+      await tx`DELETE FROM public.live_events WHERE id = ${event.id}`;
+    });
+    return reply({ ok: true, deleted: event.id }, 200, origin);
+  }
   if ((request.method === "GET" && url.searchParams.get("game")) || String(body.action || "").startsWith("game_"))
     return gameAdmin({ sql, env, origin, reply, body, event, method: request.method });
   if ((request.method === "GET" && url.searchParams.get("ecg")) || String(body.action || "").startsWith("ecg_"))

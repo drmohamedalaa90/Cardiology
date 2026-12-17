@@ -45,6 +45,7 @@
 .la-code span{color:#6b5a35;font-size:.8rem;word-break:break-all}
 .la-event-actions{display:flex;flex-wrap:wrap;gap:8px}
 .la-event-actions .lp-btn{min-height:42px}
+.la-event-actions button.la-danger{border-color:#e7a1ab;color:#b3172f}
 .la-event-actions button{min-height:42px;padding:8px 13px;border:1px solid #d9bd6c;border-radius:12px;background:#fff;color:#4c350b;font:inherit;font-weight:850;cursor:pointer}
 .hlp-head-link,.hlp-console-head a{display:inline-flex;align-items:center;min-height:38px;padding:7px 12px;border:1px solid #d9bd6c;border-radius:10px;background:#fff;color:#4c350b;font-size:.85rem;font-weight:800;text-decoration:none}
 

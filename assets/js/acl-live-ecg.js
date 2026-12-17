@@ -2,10 +2,12 @@
 // Rules are enforced by the Worker (worker/src/live-ecg.js); this page only shows them and reports
 // when the screen is left. Each ECG is bound to a random "view" id kept only in this page's memory,
 // so a reload or another device can never bring a seen ECG back.
-import { askConfirm as baseConfirm, showNotice as baseNotice } from "./acl-dialog.js?v=20261217b";
+import { askConfirm as baseConfirm, showNotice as baseNotice, askText as baseText } from "./acl-dialog.js?v=20261217c";
 // Pop-ups in the ECG Demystified look (monitor green), not the CardioCoin blue and gold.
 const askConfirm = (text, opts = {}) => baseConfirm(text, { theme: "ecg", ...opts });
 const showNotice = (text, opts = {}) => baseNotice(text, { theme: "ecg", ...opts });
+const askText = (text, opts = {}) => baseText(text, { theme: "ecg", ...opts });
+const APPEAL = { pending: "⏳ Review requested · waiting for the host", accepted: "✓ Review accepted · counted as correct", declined: "✗ Review declined" };
 // The course mark: a heartbeat trace on a monitor.
 const PULSE = `<svg viewBox="0 0 48 24" aria-hidden="true"><path class="ecg-trace" d="M0 13h10l3-5 3 5h4l3-12 4 22 3-10h5l3-3 3 3h5"/></svg>`;
 
@@ -87,6 +89,11 @@ export function createEcgGuest({ api, host, onChange = () => {} }) {
   // (also how a newly published quiz shows up as a tab).
   setInterval(() => { if (document.visibilityState === "visible" && !st.question && !st.busy) void load(); }, 45000);
 
+  // A wrong typed answer can be sent to the host for a manual review, with a reason.
+  function appealHtml(r, i) {
+    if (r.appeal) return `<div class="ecg-appeal is-${esc(r.appeal.status)}"><b>${APPEAL[r.appeal.status] || ""}</b><small>Your reason: ${esc(r.appeal.reason)}</small>${r.appeal.note ? `<small>Host: ${esc(r.appeal.note)}</small>` : ""}</div>`;
+    return r.can_appeal ? `<button type="button" class="ecg-appeal-btn" data-e="appeal" data-i="${i}" ${st.busy ? "disabled" : ""}>🙋 I think this is right · ask for a review</button>` : "";
+  }
   function rulesHtml(q) {
     return `<ul class="ecg-rules">
       <li>📈 <b>${q.count} ECGs</b>, one at a time. Type the diagnosis.</li>
@@ -127,7 +134,7 @@ export function createEcgGuest({ api, host, onChange = () => {} }) {
       const pct = Math.round((a.score / a.count) * 100), secs = Math.round((a.finished_at - a.started_at) / 1000);
       const review = a.review ? `<h3 class="ecg-rev-h">Your answers</h3>${a.review.map((r, i) => `<article class="ecg-rev ${r.ok ? "is-ok" : "is-bad"}">
           <img src="${esc(r.image)}" alt="ECG ${i + 1}" loading="lazy"><div><b>ECG ${i + 1} · ${r.ok ? "✓ Correct" : "✗ Wrong"}</b>
-          <p>Your answer: <i>${r.left ? "left the screen" : r.timeout ? "no answer (time)" : esc(r.text)}</i></p><p>Correct: <b>${esc(r.answer)}</b></p>${r.teach ? `<p class="ecg-teach">💡 ${esc(r.teach)}</p>` : ""}</div></article>`).join("")}`
+          <p>Your answer: <i>${r.left ? "left the screen" : r.timeout ? "no answer (time)" : esc(r.text)}</i></p><p>Correct: <b>${esc(r.answer)}</b></p>${r.teach ? `<p class="ecg-teach">💡 ${esc(r.teach)}</p>` : ""}${appealHtml(r, i)}</div></article>`).join("")}`
         : `<p class="ecg-sub">📖 The correct answers and teaching points open here when the quiz closes${q?.closes_at ? ` at <b>${timeOf(q.closes_at)}</b>` : ""}.</p>`;
       return head("Finished") + `<div class="ecg-score"><span>Your score</span><strong>${a.score}<small>/${a.count}</small></strong><em>${pct}% · ${clock(secs)}${a.left_count ? ` · left the screen ${a.left_count}×` : ""}</em></div>${review}${msg}`;
     }
@@ -182,6 +189,14 @@ export function createEcgGuest({ api, host, onChange = () => {} }) {
     if (t.dataset.sugg) { st.typed = t.dataset.sugg; paint(); document.getElementById("ecgAns")?.focus(); return; }
     const a = t.dataset.e;
     if (a === "next") { st.left = null; await next(); return; }
+    if (a === "appeal") {
+      const i = Number(t.dataset.i), r = st.attempt?.review?.[i]; if (!r) return;
+      const reason = await askText(`You wrote “${r.text}”. The key is “${r.answer}”.\n\nTell the host why it should count (e.g. a spelling slip, another accepted name).`,
+        { title: `Review ECG ${i + 1}?`, icon: "🙋", ok: "Send to the host", placeholder: "e.g. spelling mistake: I meant atrial fibrillation", max: 300 });
+      if (reason === null || !String(reason).trim()) return;
+      if (await send({ action: "ecg_appeal", i, reason: String(reason).trim() })) await showNotice("Sent. The host will review it; the result shows here.", { title: "Review requested", icon: "🙋" });
+      return;
+    }
     if (a === "zoom") { st.zoom = 2; paint(); return; }
     if (a === "zplus") { st.zoom = Math.min(4, st.zoom + 1); paint(); return; }
     if (a === "zminus") { st.zoom = Math.max(1, st.zoom - 1); paint(); return; }
@@ -275,17 +290,22 @@ export function createEcgAdmin({ api, mediaToken }) {
       <button type="button" data-a="add" class="ecg-a-add">+ Add an ECG</button></div>`;
   }
   const rowStatus = (r) => (r.finished_at ? (r.answers.some((x) => x.timeout) ? "⏱ time up" : "✓ finished") : `ECG ${r.pos + 1} now`);
+  const pendingOf = (r) => r.answers.filter((x) => x.appeal?.status === "pending").length;
   function resultsHtml() {
     const rows = st.data?.results || [], e = st.data?.ecg;
     if (!rows.length) return `<p class="ecg-a-note">Nobody has started yet.</p>`;
     const count = e?.questions?.length || 0;
     const done = rows.filter((r) => r.finished_at).length;
-    return `<p class="ecg-a-note"><b>${rows.length}</b> started · <b>${done}</b> finished · average <b>${(rows.filter((r) => r.finished_at).reduce((s, r) => s + r.score, 0) / Math.max(1, done)).toFixed(1)}</b>/${count}. Tap a name to see the answers.</p>
+    const waiting = rows.reduce((s, r) => s + pendingOf(r), 0);
+    return `${waiting ? `<p class="ecg-a-alert">🙋 <b>${waiting}</b> review request${waiting > 1 ? "s" : ""} waiting. Tap the name, read the reason, then Accept or Decline.</p>` : ""}<p class="ecg-a-note"><b>${rows.length}</b> started · <b>${done}</b> finished · average <b>${(rows.filter((r) => r.finished_at).reduce((s, r) => s + r.score, 0) / Math.max(1, done)).toFixed(1)}</b>/${count}. Tap a name to see the answers.</p>
       <table class="ecg-a-table"><thead><tr><th>#</th><th>Name</th><th>Score</th><th>Time</th><th>Left</th><th>Status</th></tr></thead><tbody>
-      ${rows.map((r, n) => `<tr data-open="${r.guest_id}" class="${st.open === r.guest_id ? "is-open" : ""}"><td>${n + 1}</td><td>${esc(r.name)}</td><td><b>${r.score}</b>/${count}</td><td>${r.seconds !== null ? clock(r.seconds) : "–"}</td><td>${r.left_count || ""}</td><td>${rowStatus(r)}</td></tr>
+      ${rows.map((r, n) => `<tr data-open="${r.guest_id}" class="${st.open === r.guest_id ? "is-open" : ""}"><td>${n + 1}</td><td>${esc(r.name)}${pendingOf(r) ? ` <span class="ecg-pill is-warn">🙋 ${pendingOf(r)} review</span>` : ""}</td><td><b>${r.score}</b>/${count}</td><td>${r.seconds !== null ? clock(r.seconds) : "–"}</td><td>${r.left_count || ""}</td><td>${rowStatus(r)}</td></tr>
         ${st.open === r.guest_id ? `<tr class="ecg-a-detail"><td colspan="6">${(e?.questions || []).map((q, i) => {
           const x = r.answers.find((y) => y.i === i);
           if (!x) return `<p><b>ECG ${i + 1}</b> · not reached yet</p>`;
+          if (x.appeal) return `<p class="${x.ok ? "is-ok" : "is-bad"} ecg-a-appeal is-${esc(x.appeal.status)}"><b>ECG ${i + 1}</b> · “${esc(x.text)}” → ${x.ok ? "✓" : "✗"} <small>key: ${esc(q.answer)}</small><br>
+            🙋 <b>${x.appeal.status === "pending" ? "Review requested" : x.appeal.status === "accepted" ? "Review accepted" : "Review declined"}:</b> “${esc(x.appeal.reason)}”${x.appeal.note ? ` <small>· your note: ${esc(x.appeal.note)}</small>` : ""}<br>
+            <button type="button" class="primary" data-decide="${r.guest_id}:${i}:1">✓ Accept (count correct)</button><button type="button" class="danger" data-decide="${r.guest_id}:${i}:0">✗ Decline</button></p>`;
           return `<p class="${x.ok ? "is-ok" : "is-bad"}"><b>ECG ${i + 1}</b> · ${x.left ? "🚫 left the screen" : x.timeout ? "⏱ no answer (time)" : `“${esc(x.text)}”`} → ${x.ok ? "✓" : "✗"} <small>key: ${esc(q.answer)}${x.marked ? " · marked by you" : ""}${x.sec ? ` · ${x.sec}s` : ""}</small>
             ${!x.left && !x.timeout ? `<button type="button" data-mark="${r.guest_id}:${i}:${x.ok ? 0 : 1}">${x.ok ? "Mark wrong" : "Mark correct"}</button>` : ""}</p>`;
         }).join("")}<button type="button" class="danger" data-retake="${r.guest_id}">Let ${esc(r.name)} take it again</button></td></tr>` : ""}`).join("")}</tbody></table>`;
@@ -301,7 +321,7 @@ export function createEcgAdmin({ api, mediaToken }) {
     const n = st.data?.results?.length || 0;
     dlg.innerHTML = st.board ? boardHtml() : `<div class="ecg-a-head"><span class="ecg-logo">${PULSE}</span><strong>ECG Demystified <small>· quiz</small></strong>${statusLine()}<span class="ecg-a-sp"></span>
       <button type="button" data-a="close" aria-label="Close">✕</button></div>
-      <nav class="ecg-a-tabs"><button type="button" data-tab="setup" aria-pressed="${st.tab === "setup"}">Set-up</button><button type="button" data-tab="results" aria-pressed="${st.tab === "results"}">Results (${n})</button></nav>
+      <nav class="ecg-a-tabs"><button type="button" data-tab="setup" aria-pressed="${st.tab === "setup"}">Set-up</button><button type="button" data-tab="results" aria-pressed="${st.tab === "results"}">Results (${n})${(st.data?.results || []).reduce((s, r) => s + pendingOf(r), 0) ? ` · 🙋 ${(st.data.results).reduce((s, r) => s + pendingOf(r), 0)}` : ""}</button></nav>
       <div class="ecg-a-body">${st.err ? `<p class="ecg-error" role="alert">${esc(st.err)}</p>` : ""}${st.tab === "setup" ? setupHtml() : resultsHtml()}</div>
       <div class="ecg-a-foot">${st.tab === "setup" ? `<button type="button" class="primary" data-a="save" ${st.busy ? "disabled" : ""}>${st.busy ? "Saving…" : st.dirty ? "💾 Save changes" : "💾 Save"}</button>`
         : `<button type="button" data-a="csv">⬇ Export (Excel/CSV)</button><button type="button" data-a="board">📺 Top 10 on screen</button><button type="button" data-a="refresh">↻ Refresh</button>`}</div>`;
@@ -357,6 +377,13 @@ export function createEcgAdmin({ api, mediaToken }) {
         readForm(); const i = Number(t.dataset.del);
         if (!await askConfirm(`ECG ${i + 1} (${st.form.questions[i].answer || "no diagnosis"}) is removed when you save.`, { title: "Remove this ECG?", icon: "✕", ok: "Remove", danger: true })) return;
         st.form.questions.splice(i, 1); st.dirty = true; paint(); return;
+      }
+      if (t.dataset.decide) {
+        const [g, i, ok] = t.dataset.decide.split(":");
+        const note = await askText(ok === "1" ? "Optional note for the participant." : "Optional: tell the participant why (they see it on their phone).",
+          { title: ok === "1" ? "Accept: count it correct" : "Decline the review", icon: "🙋", ok: ok === "1" ? "Accept" : "Decline", placeholder: "Optional", max: 300 });
+        if (note === null) return;
+        await post({ action: "ecg_mark", guest_id: g, i: Number(i), ok: ok === "1", note: String(note || "").trim() }); return;
       }
       if (t.dataset.mark) { const [g, i, ok] = t.dataset.mark.split(":"); await post({ action: "ecg_mark", guest_id: g, i: Number(i), ok: ok === "1" }); return; }
       if (t.dataset.retake) {
