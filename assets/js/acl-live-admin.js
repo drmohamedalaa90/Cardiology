@@ -1,8 +1,9 @@
 // Admin page for public live events: create an event, share its link/QR, run its questions.
 import { supabaseClient } from "./supabase-client.js";
-import { askText, showNotice } from "./acl-dialog.js?v=20261215t";
-import { startLive } from "./acl-live-core.js?v=20261215t";
-import { createGameAdmin } from "./acl-live-game.js?v=20261215t";
+import { askText, showNotice } from "./acl-dialog.js?v=20261217a";
+import { startLive } from "./acl-live-core.js?v=20261217a";
+import { createGameAdmin } from "./acl-live-game.js?v=20261217a";
+import { createEcgAdmin } from "./acl-live-ecg.js?v=20261217a";
 
 const API = "https://acl-neon-api.drmohamedalaa90.workers.dev";
 const PUBLIC_BASE = new URL("live.html", location.href).href.split("?")[0];
@@ -124,8 +125,10 @@ async function runEvent() {
       onLectureQuestion: () => game.lectureShown(),
       mediaToken: async () => (await tokens())[0] || "",
       onConsoleClose: () => { location.href = "live-admin.html"; },
-      headerLinks: '<a class="hlp-head-link" href="live-admin.html">All events</a><button type="button" id="ccToggle" class="hlp-head-link cc-toggle">🏆 CardioCoin</button>'
+      headerLinks: '<a class="hlp-head-link" href="live-admin.html">All events</a><button type="button" id="ccToggle" class="hlp-head-link cc-toggle">🏆 CardioCoin</button><button type="button" id="ecgOpen" class="hlp-head-link">🫀 ECG Quiz</button>'
     });
+    const ecgAdmin = createEcgAdmin({ api: eventApi, mediaToken: async () => (await tokens())[0] || "" });
+    document.getElementById("ecgOpen")?.addEventListener("click", () => void ecgAdmin.open());
     game.attach({ render: () => { live.render(); document.getElementById("ccToggle")?.classList.toggle("on", game.isOn()); }, presenter: live.isPresenter });
     document.getElementById("ccToggle")?.addEventListener("click", () => game.toggle());
     document.getElementById("ccToggle")?.classList.toggle("on", game.isOn());

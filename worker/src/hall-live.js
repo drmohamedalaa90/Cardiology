@@ -7,6 +7,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { SignJWT, jwtVerify } from "jose";
 import { gameGuest, gameAdmin } from "./live-game.js";
+import { ecgGuest, ecgAdmin } from "./live-ecg.js";
 
 const MODULE_RE = /^basic-special-[a-z0-9-]{20,80}$/;
 // Live channels: a special course, or a public live event ("event-<uuid>").
@@ -427,6 +428,8 @@ export async function handleEventPublic({ request, url, sql, env, origin, reply 
   }
   if ((request.method === "GET" && url.searchParams.get("game")) || String(body.action || "").startsWith("game_"))
     return gameGuest({ sql, env, origin, reply, body, event, guest, method: request.method });
+  if ((request.method === "GET" && url.searchParams.get("ecg")) || String(body.action || "").startsWith("ecg_"))
+    return ecgGuest({ sql, origin, reply, body, event, guest, method: request.method });
   if (request.method === "POST" && !["answer", "ticket"].includes(body.action)) return reply({ error: "unsupported_action" }, 400, origin);
   return livePollCore({ request, url, sql, env, origin, reply, body, moduleId: "event-" + event.id, admin: false, userId: guest.id,
     sessions: async () => eventSessions(), extra: { event: publicEvent(event), joined: true, name: guest.name } });
@@ -475,6 +478,8 @@ export async function handleEventAdmin({ request, url, sql, env, origin, reply, 
   }
   if ((request.method === "GET" && url.searchParams.get("game")) || String(body.action || "").startsWith("game_"))
     return gameAdmin({ sql, env, origin, reply, body, event, method: request.method });
+  if ((request.method === "GET" && url.searchParams.get("ecg")) || String(body.action || "").startsWith("ecg_"))
+    return ecgAdmin({ sql, origin, reply, body, event, method: request.method });
   const [{ guests }] = await sql`SELECT count(*)::int AS guests FROM public.live_event_guests WHERE event_id = ${event.id}`;
   return livePollCore({ request, url, sql, env, origin, reply, body, moduleId: "event-" + event.id, admin: true, userId: String(links[0].profile_id),
     sessions: async () => eventSessions(), extra: { event: publicEvent(event), guests } });
