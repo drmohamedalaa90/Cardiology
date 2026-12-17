@@ -39,11 +39,11 @@ function style() {
   document.head.appendChild(s);
 }
 
-function open({ title = "", text = "", icon = "❔", ok = "OK", cancel = "Cancel", danger = false, input = null }) {
+function open({ title = "", text = "", icon = "❔", ok = "OK", cancel = "Cancel", danger = false, input = null, theme = "" }) {
   style();
   return new Promise((resolve) => {
     const d = document.createElement("dialog");
-    d.className = "acl-dlg";
+    d.className = "acl-dlg" + (theme ? " acl-dlg-" + theme.replace(/[^a-z0-9-]/gi, "") : "");
     d.innerHTML = `<form method="dialog" class="acl-dlg-box">
       <div class="acl-dlg-icon" aria-hidden="true">${esc(icon)}</div>
       ${title ? `<h2 class="acl-dlg-title">${esc(title)}</h2>` : ""}

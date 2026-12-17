@@ -3,8 +3,8 @@
 // and a star-rated question bank (questions 1-3 one star ... 13-15 five stars).
 // Admin: stage (projector), step-by-step controls and the question bank.
 // Guests: register, speed question, hot seat with helps, fan answers, friend answer.
-import { parsePastedQuestion } from "./acl-live-core.js?v=20261217a";
-import { askConfirm, askText } from "./acl-dialog.js?v=20261217a";
+import { parsePastedQuestion } from "./acl-live-core.js?v=20261217b";
+import { askConfirm, askText } from "./acl-dialog.js?v=20261217b";
 
 export const LADDER = [100, 200, 300, 500, 1000, 2000, 5000, 10000, 25000, 50000, 100000, 250000, 500000, 750000, 1000000];
 const CHECKPOINTS = [5, 10];

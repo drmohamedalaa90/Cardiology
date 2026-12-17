@@ -1,4 +1,4 @@
-// ECG Quiz inside a public live event (live.html).
+// ECG Demystified quiz inside a public live event (live.html).
 //
 // Self-paced: each participant starts when they like between the start and end time, with the
 // passcode the host gives out, and has a personal time limit (never past the end time).
@@ -185,7 +185,7 @@ export async function ecgGuest({ sql, origin, reply, body, event, guest, method 
 
 /* ---------------- host (admin) ---------------- */
 function adminQuiz(quiz) {
-  if (!quiz) return { saved: false, title: "ECG Quiz", passcode: "", opens_at: null, closes_at: null, limit_s: 600, questions: ECG_DEFAULTS };
+  if (!quiz) return { saved: false, title: "ECG Demystified Quiz", passcode: "", opens_at: null, closes_at: null, limit_s: 600, questions: ECG_DEFAULTS };
   return { saved: true, title: quiz.title, passcode: quiz.passcode, opens_at: ms(quiz.opens_at), closes_at: ms(quiz.closes_at), limit_s: quiz.limit_s, questions: quiz.questions, ready: readyOf(quiz) };
 }
 
@@ -212,7 +212,7 @@ export async function ecgAdmin({ sql, origin, reply, body, event, method }) {
   let quiz = await loadQuiz(sql, event.id);
 
   if (method === "POST" && action === "ecg_save") {
-    const title = clean(body.title, 80) || "ECG Quiz";
+    const title = clean(body.title, 80) || "ECG Demystified Quiz";
     const passcode = clean(body.passcode, 20);
     const opens = body.opens_at ? new Date(Number(body.opens_at)) : null, closes = body.closes_at ? new Date(Number(body.closes_at)) : null;
     const limit = Math.round(Number(body.limit_s));

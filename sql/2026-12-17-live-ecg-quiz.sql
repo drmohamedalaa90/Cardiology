@@ -4,7 +4,7 @@
 
 CREATE TABLE IF NOT EXISTS public.live_ecg_quizzes (
   event_id   uuid PRIMARY KEY REFERENCES public.live_events (id) ON DELETE CASCADE,
-  title      text NOT NULL DEFAULT 'ECG Quiz',
+  title      text NOT NULL DEFAULT 'ECG Demystified Quiz',
   passcode   text NOT NULL DEFAULT '',
   opens_at   timestamptz,
   closes_at  timestamptz,

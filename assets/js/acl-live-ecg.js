@@ -1,8 +1,13 @@
-// ECG Quiz inside a public live event: the participant's phone tab and the host's set-up/results panel.
+// ECG Demystified quiz inside a public live event: the participant's phone tab and the host's set-up/results panel.
 // Rules are enforced by the Worker (worker/src/live-ecg.js); this page only shows them and reports
 // when the screen is left. Each ECG is bound to a random "view" id kept only in this page's memory,
 // so a reload or another device can never bring a seen ECG back.
-import { askConfirm, showNotice } from "./acl-dialog.js?v=20261217a";
+import { askConfirm as baseConfirm, showNotice as baseNotice } from "./acl-dialog.js?v=20261217b";
+// Pop-ups in the ECG Demystified look (monitor green), not the CardioCoin blue and gold.
+const askConfirm = (text, opts = {}) => baseConfirm(text, { theme: "ecg", ...opts });
+const showNotice = (text, opts = {}) => baseNotice(text, { theme: "ecg", ...opts });
+// The course mark: a heartbeat trace on a monitor.
+const PULSE = `<svg viewBox="0 0 48 24" aria-hidden="true"><path class="ecg-trace" d="M0 13h10l3-5 3 5h4l3-12 4 22 3-10h5l3-3 3 3h5"/></svg>`;
 
 const API = "https://acl-neon-api.drmohamedalaa90.workers.dev";
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -84,14 +89,14 @@ export function createEcgGuest({ api, host, onChange = () => {} }) {
 
   function rulesHtml(q) {
     return `<ul class="ecg-rules">
-      <li>🫀 <b>${q.count} ECGs</b>, one at a time. Type the diagnosis.</li>
+      <li>📈 <b>${q.count} ECGs</b>, one at a time. Type the diagnosis.</li>
       <li>⏱ <b>${Math.round(q.limit_s / 60)} minutes</b> from the moment you start${q.closes_at ? ` (the quiz closes at ${timeOf(q.closes_at)})` : ""}.</li>
       <li>🚫 <b>Stay on this screen.</b> Leaving it (another app, tab, call, locking the phone, reloading) counts the ECG on screen as <b>wrong</b>.</li>
       <li>➡ <b>No going back:</b> a submitted answer cannot be changed.</li>
       <li>🔁 One attempt per person. Turn on Do Not Disturb before you start.</li></ul>`;
   }
   const dots = (a) => `<div class="ecg-dots">${Array.from({ length: a.count }, (_, i) => `<i class="${i < a.answered ? "is-done" : i === a.pos ? "is-now" : ""}"></i>`).join("")}</div>`;
-  const head = (sub = "") => `<div class="ecg-head"><span class="ecg-logo">🫀</span><div><strong>${esc(st.quiz?.title || "ECG Quiz")}</strong><small>${sub}</small></div></div>`;
+  const head = (sub = "") => `<div class="ecg-head"><span class="ecg-logo">${PULSE}</span><div><em class="ecg-brand">ECG DEMYSTIFIED</em><strong>${esc(st.quiz?.title || "ECG Demystified Quiz")}</strong><small>${sub}</small></div></div>`;
 
   function body() {
     const q = st.quiz, a = st.attempt;
@@ -158,7 +163,7 @@ export function createEcgGuest({ api, host, onChange = () => {} }) {
     const f = e.target.dataset.e;
     if (f === "start") {
       const code = document.getElementById("ecgCode").value;
-      if (!await askConfirm(`Your ${Math.round(st.quiz.limit_s / 60)} minutes start now. Leaving the screen during an ECG counts it as wrong, and you cannot go back.`, { title: "Start the ECG quiz?", icon: "🫀", ok: "Start" })) return;
+      if (!await askConfirm(`Your ${Math.round(st.quiz.limit_s / 60)} minutes start now. Leaving the screen during an ECG counts it as wrong, and you cannot go back.`, { title: "Start the ECG quiz?", icon: "📈", ok: "Start" })) return;
       const d = await send({ action: "ecg_start", passcode: code });
       if (d?.attempt && !d.attempt.done) await next();
     }
@@ -287,14 +292,14 @@ export function createEcgAdmin({ api, mediaToken }) {
   }
   function boardHtml() {
     const rows = (st.data?.results || []).filter((r) => r.finished_at).slice(0, 10), count = st.data?.ecg?.questions?.length || 0;
-    return `<div class="ecg-board"><h2>🫀 ${esc(st.data?.ecg?.title || "ECG Quiz")} · Top 10</h2><ol>${rows.map((r) => `<li><span>${esc(r.name)}</span><b>${r.score}/${count}</b><small>${clock(r.seconds)}</small></li>`).join("") || "<li><span>No finished attempts yet</span></li>"}</ol>
+    return `<div class="ecg-board"><span class="ecg-logo">${PULSE}</span><h2>${esc(st.data?.ecg?.title || "ECG Demystified Quiz")} · Top 10</h2><ol>${rows.map((r) => `<li><span>${esc(r.name)}</span><b>${r.score}/${count}</b><small>${clock(r.seconds)}</small></li>`).join("") || "<li><span>No finished attempts yet</span></li>"}</ol>
       <button type="button" data-a="boardoff">✕ Close</button></div>`;
   }
   function paint() {
     if (!dlg) return;
     const scroll = dlg.querySelector(".ecg-a-body")?.scrollTop || 0;
     const n = st.data?.results?.length || 0;
-    dlg.innerHTML = st.board ? boardHtml() : `<div class="ecg-a-head"><strong>🫀 ECG Quiz</strong>${statusLine()}<span class="ecg-a-sp"></span>
+    dlg.innerHTML = st.board ? boardHtml() : `<div class="ecg-a-head"><span class="ecg-logo">${PULSE}</span><strong>ECG Demystified <small>· quiz</small></strong>${statusLine()}<span class="ecg-a-sp"></span>
       <button type="button" data-a="close" aria-label="Close">✕</button></div>
       <nav class="ecg-a-tabs"><button type="button" data-tab="setup" aria-pressed="${st.tab === "setup"}">Set-up</button><button type="button" data-tab="results" aria-pressed="${st.tab === "results"}">Results (${n})</button></nav>
       <div class="ecg-a-body">${st.err ? `<p class="ecg-error" role="alert">${esc(st.err)}</p>` : ""}${st.tab === "setup" ? setupHtml() : resultsHtml()}</div>
@@ -329,7 +334,7 @@ export function createEcgAdmin({ api, mediaToken }) {
     const lines = rows.map((r, n) => [n + 1, r.name, r.score, e?.questions?.length, r.seconds ?? "", r.left_count, new Date(r.started_at).toLocaleString(), r.finished_at ? new Date(r.finished_at).toLocaleString() : "",
       ...(e?.questions || []).flatMap((_, i) => { const x = r.answers.find((y) => y.i === i); return [x ? (x.left ? "(left the screen)" : x.timeout ? "(time)" : x.text) : "", x ? (x.ok ? 1 : 0) : ""]; })]);
     const blob = new Blob(["﻿" + [head, ...lines].map((l) => l.map(cell).join(",")).join("\r\n")], { type: "text/csv;charset=utf-8" });
-    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = (e?.title || "ECG quiz").replace(/[^\w -]+/g, "") + " results.csv"; a.click();
+    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = (e?.title || "ECG Demystified quiz").replace(/[^\w -]+/g, "") + " results.csv"; a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   }
 
@@ -368,7 +373,7 @@ export function createEcgAdmin({ api, mediaToken }) {
         if (!await askConfirm("Nobody can start any more, and anyone still answering is stopped now. Unanswered ECGs count as wrong. The review opens on phones.", { title: "End the ECG quiz now?", icon: "⏹", ok: "End now", danger: true })) return;
         readForm(); st.form.closes_at = Date.now(); if (!st.form.opens_at || st.form.opens_at >= st.form.closes_at) st.form.opens_at = st.form.closes_at - 60e3; paint(); await save(); return;
       }
-      if (a === "save") { if (await save()) await showNotice(st.data.ecg.ready ? "Saved. Participants see it in the 🫀 ECG Quiz tab." : "Saved as a draft. It appears on phones once it has a passcode, start and end, and every image.", { title: "ECG quiz saved", icon: "💾" }); return; }
+      if (a === "save") { if (await save()) await showNotice(st.data.ecg.ready ? "Saved. Participants see it in the 📈 ECG Demystified tab." : "Saved as a draft. It appears on phones once it has a passcode, start and end, and every image.", { title: "ECG quiz saved", icon: "💾" }); return; }
       if (a === "refresh") { await load(true); return; }
       if (a === "csv") { csv(); return; }
       if (a === "board") { st.board = true; paint(); try { await dlg.requestFullscreen?.(); } catch {} return; }

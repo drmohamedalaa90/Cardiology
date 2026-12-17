@@ -1,7 +1,7 @@
 // Public live event page: guests join with their name (no ACL account, no login page).
-import { startLive } from "./acl-live-core.js?v=20261217a";
-import { createGameGuest } from "./acl-live-game.js?v=20261217a";
-import { createEcgGuest } from "./acl-live-ecg.js?v=20261217a";
+import { startLive } from "./acl-live-core.js?v=20261217b";
+import { createGameGuest } from "./acl-live-game.js?v=20261217b";
+import { createEcgGuest } from "./acl-live-ecg.js?v=20261217b";
 
 const API = "https://acl-neon-api.drmohamedalaa90.workers.dev";
 const main = document.getElementById("lpMain");
@@ -88,7 +88,7 @@ async function start() {
   eventInfo = state.event; myName = state.name;
   document.title = eventInfo.title + " · ACL Live";
   main.innerHTML = `<nav id="lpTabs" class="lp-tabs" hidden aria-label="Choose what to answer">
-      <button type="button" data-tab="lecture">🗳 Lecture</button><button type="button" data-tab="game">🏆 CardioCoin<i class="lp-dot" hidden></i></button><button type="button" data-tab="ecg" hidden>🫀 ECG Quiz<i class="lp-dot" hidden></i></button></nav>
+      <button type="button" data-tab="lecture">🗳 Lecture</button><button type="button" data-tab="game">🏆 CardioCoin<i class="lp-dot" hidden></i></button><button type="button" data-tab="ecg" hidden>📈 ECG Demystified<i class="lp-dot" hidden></i></button></nav>
     <div id="lpGame" class="lp-live" hidden></div><div id="lpEcg" class="lp-live"></div><div id="lpLive" class="lp-live"></div>`;
   const game = createGameGuest({ api, host: document.getElementById("lpGame") });
   // The ECG quiz: self-paced with a passcode. While an ECG is on screen nothing else may take the screen.
