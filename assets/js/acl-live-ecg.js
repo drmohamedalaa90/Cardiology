@@ -118,7 +118,7 @@ export function createEcgGuest({ api, host, onChange = () => {} }) {
         ${st.question.stem ? `<p class="ecg-stem">${esc(st.question.stem)}</p>` : ""}
         <button type="button" class="ecg-fig" data-e="zoom" aria-label="Open the ECG full screen"><img src="${esc(st.question.image)}" alt="ECG ${i + 1}" draggable="false"><span>🔍 Tap to enlarge</span></button>
         <form class="ecg-answer" data-e="answer"><label for="ecgAns">Your diagnosis</label>
-          <input id="ecgAns" autocomplete="off" autocapitalize="sentences" spellcheck="false" maxlength="200" enterkeyhint="send" value="${esc(st.typed)}" placeholder="e.g. Inferior STEMI">
+          <input id="ecgAns" autocomplete="off" autocapitalize="sentences" spellcheck="false" maxlength="200" enterkeyhint="send" value="${esc(st.typed)}" placeholder="Type your diagnosis">
           <div class="ecg-sugg">${sugg.map((d) => `<button type="button" data-sugg="${esc(d)}">${esc(d)}</button>`).join("")}</div>
           <button type="submit" class="ecg-cta" ${st.typed.trim() && !st.busy ? "" : "disabled"}>${i + 1 === a.count ? "Submit the last ECG ✓" : "Submit & next ECG ➜"}</button></form>
         <p class="ecg-warn">⚠ Stay on this screen · no going back</p>${msg}
