@@ -478,7 +478,9 @@ const pasteInfo = (parsed) => {
 };
 
 /* ================= ADMIN ================= */
-export function createGameAdmin({ api, joinHtml }) {
+export function createGameAdmin({ api, joinHtml, enabled = true }) {
+  // While CardioCoin is switched off it never takes over the console.
+  if (!enabled) localStorage.setItem("cc-mode", "0");
   const st = { fit: () => {}, on: localStorage.getItem("cc-mode") === "1", data: null, error: "", editing: null, addStars: 1, paste: "", timersOpen: false,
     render: () => {}, presenter: () => false, prev: null, busy: false, auto: "", lastPoll: 0,
     remote: localStorage.getItem("cc-remote") === "1", expAns: null, friendAns: null, friendSure: 70, helpKey: "" };
@@ -932,7 +934,7 @@ export function createGameAdmin({ api, joinHtml }) {
     isOn: () => st.on,
     // A lecture question was sent: every host screen shows it (the episode stays open for later).
     lectureShown() { if (!st.on) return; st.on = false; localStorage.setItem("cc-mode", "0"); MUSIC.set("none"); st.render(); },
-    toggle() { st.on = !st.on; localStorage.setItem("cc-mode", st.on ? "1" : "0"); if (st.on) void load(); else MUSIC.set("none"); st.render(); },
+    toggle() { if (!enabled) return; st.on = !st.on; localStorage.setItem("cc-mode", st.on ? "1" : "0"); if (st.on) void load(); else MUSIC.set("none"); st.render(); },
     attach({ render, presenter }) { st.render = render; st.presenter = presenter; if (st.on) void load(); },
     onGame(state, now) {
       setNow(now);
@@ -941,7 +943,7 @@ export function createGameAdmin({ api, joinHtml }) {
       // never for fans registering or answering, so a lecture question being presented stays on screen.
       const sig = hostSig(state), moved = st.hostSig !== null && sig !== st.hostSig;
       st.hostSig = sig;
-      if (state && !st.on && moved) { st.on = true; localStorage.setItem("cc-mode", "1"); }
+      if (enabled && state && !st.on && moved) { st.on = true; localStorage.setItem("cc-mode", "1"); }
       if (st.on) { if (st.data) st.data.game = state; void load(); } else st.render();
     },
     // Called by the live engine's console render. Returns true when the game owns the console.

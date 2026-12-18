@@ -2,7 +2,7 @@
 import { supabaseClient } from "./supabase-client.js";
 import { askText, showNotice } from "./acl-dialog.js?v=20261218a";
 import { startLive } from "./acl-live-core.js?v=20261218a";
-import { createGameAdmin } from "./acl-live-game.js?v=20261218a";
+import { createGameAdmin } from "./acl-live-game.js?v=20261218b";
 import { createEcgAdmin } from "./acl-live-ecg.js?v=20261218a";
 
 const API = "https://acl-neon-api.drmohamedalaa90.workers.dev";
@@ -134,16 +134,19 @@ function joinHtml() {
   return `<div class="lp-join-mini"><div class="lp-join-mini-qr">${joinCache.svg}</div><div class="lp-join-mini-text"><span>📱 SCAN TO JOIN</span><b>${esc(eventInfo.code)}</b><small>${esc(link.replace(/^https?:\/\//, ""))}</small></div></div>`;
 }
 
+// CardioCoin is switched off for now: set to true to bring it back.
+const CARDIOCOIN_AVAILABLE = false;
+
 async function runEvent() {
   try {
-    const game = createGameAdmin({ api: eventApi, joinHtml: () => (eventInfo ? joinHtml().replace("lp-join-mini", "lp-join-mini cc-join") : "") });
+    const game = createGameAdmin({ api: eventApi, enabled: CARDIOCOIN_AVAILABLE, joinHtml: () => (eventInfo ? joinHtml().replace("lp-join-mini", "lp-join-mini cc-join") : "") });
     const live = await startLive({
       api: eventApi, key: "event-" + eventParam, sessionWord: "LECTURE", idleHtml, joinHtml,
       onGame: (g, now) => game.onGame(g, now), consoleOverride: (presenter) => game.consoleOverride(presenter),
       onLectureQuestion: () => game.lectureShown(),
       mediaToken: async () => (await tokens())[0] || "",
       onConsoleClose: () => { location.href = "live-admin.html"; },
-      headerLinks: '<a class="hlp-head-link" href="live-admin.html">All events</a><button type="button" id="ccToggle" class="hlp-head-link cc-toggle">🏆 CardioCoin</button><button type="button" id="ecgOpen" class="hlp-head-link ecg-open">📈 ECG Demystified</button>'
+      headerLinks: '<a class="hlp-head-link" href="live-admin.html">All events</a><button type="button" id="ccToggle" class="hlp-head-link cc-toggle"' + (CARDIOCOIN_AVAILABLE ? '' : ' disabled title="CardioCoin is not available now" style="opacity:.45;cursor:not-allowed"') + '>🏆 CardioCoin' + (CARDIOCOIN_AVAILABLE ? '' : ' · not available now') + '</button><button type="button" id="ecgOpen" class="hlp-head-link ecg-open">📈 ECG Demystified</button>'
     });
     const ecgAdmin = createEcgAdmin({ api: eventApi, mediaToken: async () => (await tokens())[0] || "" });
     document.getElementById("ecgOpen")?.addEventListener("click", () => void ecgAdmin.open());
@@ -152,6 +155,8 @@ async function runEvent() {
     document.getElementById("ccToggle")?.classList.toggle("on", game.isOn());
     live.setTitle("🗳 " + (eventInfo?.title || "Live event"));
     live.openConsole();
+    // ECG Demystified is the default view of an event.
+    void ecgAdmin.open();
     // Keep the joined count fresh on the waiting screen.
     setInterval(() => { if (document.visibilityState === "visible") void live.refresh(); }, 8000);
   } catch (e) { showProblem(e); }
