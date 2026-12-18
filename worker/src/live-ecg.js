@@ -223,6 +223,39 @@ async function results(sql, eventId, quiz, now) {
   return out.sort((x, y) => (y.score - x.score) || ((x.seconds ?? 1e9) - (y.seconds ?? 1e9)));
 }
 
+// Adding accepted answers re-grades the answers already given: a wrong answer the key now
+// accepts becomes correct. It only ever adds points (a correct answer is never taken away
+// automatically). Left alone: answers the host decided by hand ("Mark correct" / a review
+// decision), left-the-screen and timeout answers. Returns how many verdicts changed.
+function regradeAnswers(answers, quiz) {
+  let changed = 0;
+  const out = (answers || []).map((x) => {
+    const q = quiz.questions[x.i];
+    if (!q || x.ok || x.marked || x.left || x.timeout || !String(x.text || "").trim()) return x;
+    const ok = gradeText(x.text, q);
+    if (!ok) return x;
+    changed++;
+    const appeal = ok && x.appeal && x.appeal.status === "pending" ? { ...x.appeal, status: "accepted", note: x.appeal.note || "Accepted after the answer key was updated.", decided_at: Date.now() } : x.appeal;
+    return { ...x, ok, auto: ok, regraded: true, ...(appeal ? { appeal } : {}) };
+  });
+  return { answers: out, changed };
+}
+async function regradeAll(sql, eventId, quiz) {
+  if (!quiz) return 0;
+  const rows = await sql`SELECT guest_id::text AS guest_id, answers FROM public.live_ecg_attempts WHERE event_id = ${eventId}`;
+  let total = 0;
+  for (const r of rows) {
+    const { answers, changed } = regradeAnswers(r.answers, quiz);
+    if (!changed) continue;
+    // Only if no answer arrived meanwhile (a running attempt); otherwise the next save re-grades it.
+    const done = await sql`UPDATE public.live_ecg_attempts SET answers = ${sql.json(answers)}, score = ${answers.filter((x) => x.ok).length}
+      WHERE event_id = ${eventId} AND guest_id::text = ${r.guest_id} AND jsonb_array_length(answers) = ${answers.length} RETURNING guest_id`;
+    if (done.length) total += changed;
+  }
+  return total;
+}
+export { regradeAnswers };
+
 export async function ecgAdmin({ sql, origin, reply, body, event, method }) {
   const fail = (code, message, status = 400) => reply({ error: code, message }, status, origin);
   const now = Date.now();
@@ -258,6 +291,7 @@ export async function ecgAdmin({ sql, origin, reply, body, event, method }) {
       ON CONFLICT (event_id) DO UPDATE SET title = excluded.title, passcode = excluded.passcode, opens_at = excluded.opens_at, closes_at = excluded.closes_at,
         limit_s = excluded.limit_s, questions = excluded.questions, updated_at = now()`;
     quiz = await loadQuiz(sql, event.id);
+    await regradeAll(sql, event.id, quiz);
   } else if (method === "POST" && action === "ecg_mark") {
     // The host overrides the automatic verdict of one typed diagnosis.
     const guestId = String(body.guest_id || ""), i = Number(body.i);
