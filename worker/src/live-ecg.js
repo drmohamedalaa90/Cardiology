@@ -90,7 +90,7 @@ function publicAttempt(a, quiz, now) {
   // The full review (with the correct diagnoses) only once the quiz has closed for everyone.
   if (a.finished_at && closed) out.review = quiz.questions.map((q, i) => {
     const x = answers.find((r) => r.i === i) || {};
-    return { image: q.image, answer: q.answer, teach: q.teach || "", text: x.text || "", ok: !!x.ok, left: !!x.left, timeout: !!x.timeout,
+    return { image: q.image, stem: q.stem || "", answer: q.answer, teach: q.teach || "", text: x.text || "", ok: !!x.ok, left: !!x.left, timeout: !!x.timeout,
       // A typed answer marked wrong can be sent to the host for a manual review (e.g. a spelling slip).
       can_appeal: !x.ok && !x.left && !x.timeout && !!x.text && !x.appeal,
       appeal: x.appeal ? { status: x.appeal.status, reason: x.appeal.reason, note: x.appeal.note || "" } : null };
@@ -174,7 +174,7 @@ export async function ecgGuest({ sql, origin, reply, body, event, guest, method 
       a = row;
     }
     const q = quiz.questions[a.pos];
-    return reply(stateFor(quiz, a, now, { question: { i: a.pos, image: q.image }, left_before: leftBefore }), 200, origin);
+    return reply(stateFor(quiz, a, now, { question: { i: a.pos, image: q.image, stem: q.stem || "" }, left_before: leftBefore }), 200, origin);
   }
 
   if (action === "ecg_left") {
@@ -246,7 +246,8 @@ export async function ecgAdmin({ sql, origin, reply, body, event, method }) {
       if (!answer) return fail("answer_required", `ECG ${n + 1}: write the correct diagnosis.`);
       if (image && !IMAGE_RE.test(image)) return fail("invalid_image", `ECG ${n + 1}: upload the image again.`);
       const accept = (Array.isArray(q?.accept) ? q.accept : String(q?.accept || "").split(/[\n,;]/)).map((k) => clean(k, 120)).filter(Boolean).slice(0, 40);
-      questions.push({ image, answer, accept, teach: clean(q?.teach, 600) });
+      // stem: the question shown above the ECG (e.g. the clinical scenario), a hint for the candidate.
+      questions.push({ image, stem: clean(q?.stem, 400), answer, accept, teach: clean(q?.teach, 600) });
     }
     if (quiz && phaseOf(quiz, now) === "open") {
       const [{ n }] = await sql`SELECT count(*)::int AS n FROM public.live_ecg_attempts WHERE event_id = ${event.id}`;

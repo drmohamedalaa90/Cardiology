@@ -2,7 +2,7 @@
 // Rules are enforced by the Worker (worker/src/live-ecg.js); this page only shows them and reports
 // when the screen is left. Each ECG is bound to a random "view" id kept only in this page's memory,
 // so a reload or another device can never bring a seen ECG back.
-import { askConfirm as baseConfirm, showNotice as baseNotice, askText as baseText } from "./acl-dialog.js?v=20261217c";
+import { askConfirm as baseConfirm, showNotice as baseNotice, askText as baseText } from "./acl-dialog.js?v=20261218a";
 // Pop-ups in the ECG Demystified look (monitor green), not the CardioCoin blue and gold.
 const askConfirm = (text, opts = {}) => baseConfirm(text, { theme: "ecg", ...opts });
 const showNotice = (text, opts = {}) => baseNotice(text, { theme: "ecg", ...opts });
@@ -115,6 +115,7 @@ export function createEcgGuest({ api, host, onChange = () => {} }) {
       const i = st.question.i;
       const sugg = st.typed.length >= 2 ? DIAGNOSES.filter((d) => norm(d).includes(norm(st.typed)) && norm(d) !== norm(st.typed)).slice(0, 4) : [];
       return `<div class="ecg-qhead"><b>ECG ${i + 1} <span>of ${a.count}</span></b>${dots(a)}<span class="ecg-time ${a.deadline - now() < 60000 ? "is-low" : ""}">⏱ <b data-until="${a.deadline}">${clock((a.deadline - now()) / 1000)}</b></span></div>
+        ${st.question.stem ? `<p class="ecg-stem">${esc(st.question.stem)}</p>` : ""}
         <button type="button" class="ecg-fig" data-e="zoom" aria-label="Open the ECG full screen"><img src="${esc(st.question.image)}" alt="ECG ${i + 1}" draggable="false"><span>🔍 Tap to enlarge</span></button>
         <form class="ecg-answer" data-e="answer"><label for="ecgAns">Your diagnosis</label>
           <input id="ecgAns" autocomplete="off" autocapitalize="sentences" spellcheck="false" maxlength="200" enterkeyhint="send" value="${esc(st.typed)}" placeholder="e.g. Inferior STEMI">
@@ -134,7 +135,7 @@ export function createEcgGuest({ api, host, onChange = () => {} }) {
       const pct = Math.round((a.score / a.count) * 100), secs = Math.round((a.finished_at - a.started_at) / 1000);
       const review = a.review ? `<h3 class="ecg-rev-h">Your answers</h3>${a.review.map((r, i) => `<article class="ecg-rev ${r.ok ? "is-ok" : "is-bad"}">
           <img src="${esc(r.image)}" alt="ECG ${i + 1}" loading="lazy"><div><b>ECG ${i + 1} · ${r.ok ? "✓ Correct" : "✗ Wrong"}</b>
-          <p>Your answer: <i>${r.left ? "left the screen" : r.timeout ? "no answer (time)" : esc(r.text)}</i></p><p>Correct: <b>${esc(r.answer)}</b></p>${r.teach ? `<p class="ecg-teach">💡 ${esc(r.teach)}</p>` : ""}${appealHtml(r, i)}</div></article>`).join("")}`
+          ${r.stem ? `<p class="ecg-stem">${esc(r.stem)}</p>` : ""}<p>Your answer: <i>${r.left ? "left the screen" : r.timeout ? "no answer (time)" : esc(r.text)}</i></p><p>Correct: <b>${esc(r.answer)}</b></p>${r.teach ? `<p class="ecg-teach">💡 ${esc(r.teach)}</p>` : ""}${appealHtml(r, i)}</div></article>`).join("")}`
         : `<p class="ecg-sub">📖 The correct answers and teaching points open here when the quiz closes${q?.closes_at ? ` at <b>${timeOf(q.closes_at)}</b>` : ""}.</p>`;
       return head("Finished") + `<div class="ecg-score"><span>Your score</span><strong>${a.score}<small>/${a.count}</small></strong><em>${pct}% · ${clock(secs)}${a.left_count ? ` · left the screen ${a.left_count}×` : ""}</em></div>${review}${msg}`;
     }
@@ -283,6 +284,7 @@ export function createEcgAdmin({ api, mediaToken }) {
         <div class="ecg-a-img">${q.image ? `<img src="${esc(q.image)}" alt="ECG ${i + 1}">` : `<span>No image yet</span>`}
           <label class="ecg-a-up">${q.image ? "Replace image" : "⬆ Upload ECG image"}<input type="file" accept="image/jpeg,image/png,image/webp" data-up="${i}" hidden></label></div>
         <div class="ecg-a-fields"><b>ECG ${i + 1}</b>
+          <label>Question / hint <small>(shown above the ECG while answering, e.g. "55-year-old with palpitations. What is the rhythm?")</small><textarea data-q="${i}" data-k="stem" rows="2" maxlength="400" placeholder="Optional">${esc(q.stem || "")}</textarea></label>
           <label>Correct diagnosis<input data-q="${i}" data-k="answer" value="${esc(q.answer)}" maxlength="120"></label>
           <label>Also accept <small>(comma-separated; "a+b" = both words anywhere)</small><textarea data-q="${i}" data-k="accept" rows="2">${esc((q.accept || []).join(", "))}</textarea></label>
           <label>Teaching point <small>(shown after the quiz closes)</small><textarea data-q="${i}" data-k="teach" rows="2" maxlength="600">${esc(q.teach || "")}</textarea></label></div>
@@ -394,7 +396,7 @@ export function createEcgAdmin({ api, mediaToken }) {
       const a = t.dataset.a;
       if (a === "close") { if (st.dirty && !await askConfirm("Your changes are not saved.", { title: "Close without saving?", icon: "⚠", ok: "Close", danger: true })) return; close(); return; }
       if (a === "gen") { readForm(); st.form.passcode = Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => "ABCDEFGHJKMNPQRSTUVWXYZ23456789"[b % 31]).join(""); st.dirty = true; paint(); return; }
-      if (a === "add") { readForm(); st.form.questions.push({ image: "", answer: "", accept: [], teach: "" }); st.dirty = true; paint(); dlg.querySelector(".ecg-a-body").scrollTop = 1e6; return; }
+      if (a === "add") { readForm(); st.form.questions.push({ image: "", stem: "", answer: "", accept: [], teach: "" }); st.dirty = true; paint(); dlg.querySelector(".ecg-a-body").scrollTop = 1e6; return; }
       if (a === "opennow") { readForm(); st.form.opens_at = Date.now(); if (!st.form.closes_at || st.form.closes_at <= Date.now()) st.form.closes_at = Date.now() + 3600e3; paint(); await save(); return; }
       if (a === "closenow") {
         if (!await askConfirm("Nobody can start any more, and anyone still answering is stopped now. Unanswered ECGs count as wrong. The review opens on phones.", { title: "End the ECG quiz now?", icon: "⏹", ok: "End now", danger: true })) return;

@@ -63,6 +63,8 @@
 .ecg-fig img{display:block;width:100%;max-height:min(46vh,430px);object-fit:contain;border-radius:6px;-webkit-touch-callout:none;pointer-events:none}
 .ecg-fig span{position:absolute;right:8px;bottom:8px;padding:3px 9px;border-radius:8px;background:rgba(4,17,13,.85);color:var(--ecg-green);font-size:.75rem;font-weight:700}
 .ecg-answer{margin-top:10px}
+.ecg-stem{margin:0 0 8px;padding:8px 11px;border-radius:10px;background:rgba(61,255,143,.08);border-left:3px solid var(--ecg-green);color:#e9fff2;font-size:.92rem;line-height:1.35;-webkit-user-select:text;user-select:text}
+.ecg-rev .ecg-stem{margin:2px 0 4px;font-size:.85rem}
 .ecg-sugg{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
 .ecg-sugg:empty{display:none}
 .ecg-sugg button{padding:6px 11px;border-radius:8px;border:1px solid var(--ecg-line);background:rgba(61,255,143,.08);color:var(--ecg-soft);font:inherit;font-size:.85rem;cursor:pointer}
