@@ -9,6 +9,15 @@ const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const params = new URLSearchParams(location.search);
 let code = (params.get("e") || params.get("code") || "").trim().toUpperCase();
 const tokenKey = () => "acl-live-guest:" + code;
+const banKey = () => "acl-live-banned:" + code;
+// The host banned this person: no more answering, and this browser cannot simply rejoin.
+function showBanned() {
+  localStorage.removeItem(tokenKey());
+  // First time: reload once so every live connection and timer stops; the reload shows this screen.
+  if (!localStorage.getItem(banKey())) { localStorage.setItem(banKey(), "1"); location.reload(); return; }
+  main.innerHTML = `<section class="lp-card lp-banned"><span class="lp-banned-icon" aria-hidden="true">🚫</span><h1>You were removed from this event</h1>
+    <p>The host removed this name. If you think this is a mistake, speak to the host.</p></section>`;
+}
 let eventInfo = null, myName = "";
 
 async function call(method, body, query = "", opts = {}) {
@@ -23,6 +32,7 @@ async function call(method, body, query = "", opts = {}) {
     throw Object.assign(new Error("Could not connect. Check your internet connection."), { code: "offline" });
   }
   const data = await r.json().catch(() => ({}));
+  if (data.error === "banned") { showBanned(); throw Object.assign(new Error(data.message || "Removed by the host."), { code: "banned" }); }
   if (!r.ok) throw Object.assign(new Error(data.message || "Something went wrong. Please try again."), { code: data.error || "http_" + r.status });
   return data;
 }
@@ -141,6 +151,7 @@ async function start() {
 }
 
 async function boot() {
+  if (code && localStorage.getItem(banKey())) { showBanned(); return; }
   if (!/^[A-Z2-9]{6}$/.test(code)) { showCodeForm(code ? "Check the code: 6 letters and numbers." : ""); return; }
   main.innerHTML = `<p class="lp-loading">Opening…</p>`;
   try {
@@ -148,6 +159,7 @@ async function boot() {
     if (state.joined) await start();
     else showJoin(state.event);
   } catch (e) {
+    if (e.code === "banned") return;
     if (e.code === "event_not_found" || e.code === "invalid_code") showCodeForm(e.message);
     else main.innerHTML = `<section class="lp-card"><h1>Connection problem</h1><p>${esc(e.message)}</p><button type="button" class="lp-btn" onclick="location.reload()">Try again</button></section>`;
   }

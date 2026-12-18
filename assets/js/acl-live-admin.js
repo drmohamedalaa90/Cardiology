@@ -1,6 +1,6 @@
 // Admin page for public live events: create an event, share its link/QR, run its questions.
 import { supabaseClient } from "./supabase-client.js";
-import { askText, showNotice } from "./acl-dialog.js?v=20261218a";
+import { askText, askConfirm, showNotice } from "./acl-dialog.js?v=20261218a";
 import { startLive } from "./acl-live-core.js?v=20261218a";
 import { createGameAdmin } from "./acl-live-game.js?v=20261218b";
 import { createEcgAdmin } from "./acl-live-ecg.js?v=20261218e";
@@ -55,6 +55,47 @@ function qrSvg(text) {
   } catch { return ""; }
 }
 
+/* ---------- participants: ban a fake name ---------- */
+// Opens the list of everyone who joined an event. Ban signs the person out and hides them
+// from every list and ranking; nothing is deleted, so a ban can be lifted.
+async function openGuests(eventId) {
+  const dlg = document.createElement("dialog");
+  dlg.className = "la-guests";
+  document.body.append(dlg);
+  let rows = [], q = "", err = "", loading = true;
+  const ask = (query) => call("GET", null, "event=" + encodeURIComponent(eventId) + query);
+  const paint = () => {
+    const shown = rows.filter((g) => !q || g.name.toLowerCase().includes(q.toLowerCase()));
+    const active = rows.filter((g) => !g.banned).length;
+    dlg.innerHTML = `<div class="la-guests-head"><h2>👥 Participants <small>${active} in · ${rows.length - active} banned</small></h2><button type="button" data-g="close" aria-label="Close">✕</button></div>
+      <input class="la-guests-q" type="search" placeholder="Search a name" value="${esc(q)}" aria-label="Search a name">
+      ${err ? `<p class="lp-error" role="alert">${esc(err)}</p>` : ""}
+      <ul class="la-guests-list">${loading ? '<li class="lp-muted">Loading…</li>' : shown.length ? shown.map((g) => `<li class="${g.banned ? "is-banned" : ""}">
+        <span><b>${esc(g.name)}</b><small>${g.banned ? "Banned" : "Joined " + new Date(g.joined_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</small></span>
+        <button type="button" data-ban="${g.id}" class="${g.banned ? "" : "la-danger"}">${g.banned ? "Lift ban" : "🚫 Ban"}</button></li>`).join("") : '<li class="lp-muted">Nobody yet.</li>'}</ul>`;
+    const input = dlg.querySelector(".la-guests-q");
+    input.addEventListener("input", () => { q = input.value; const pos = input.selectionStart; paint(); const i = dlg.querySelector(".la-guests-q"); i.focus(); i.setSelectionRange(pos, pos); });
+  };
+  const load = async () => {
+    try { rows = (await ask("&guests=1")).guests || []; err = ""; }
+    catch (e) { err = e.message; }
+    loading = false; paint();
+  };
+  dlg.addEventListener("click", async (e) => {
+    const b = e.target.closest("button"); if (!b) return;
+    if (b.dataset.g === "close") { dlg.close(); return; }
+    const g = rows.find((x) => x.id === b.dataset.ban); if (!g) return;
+    const ban = !g.banned;
+    if (ban && !await askConfirm(`“${g.name}” is signed out of this event, cannot answer, and disappears from every list and ranking on the screen.\n\nYou can lift the ban later.`, { title: "Ban this participant?", icon: "🚫", ok: "Ban", danger: true })) return;
+    b.disabled = true;
+    try { await call("POST", { action: "ban_guest", event_id: eventId, guest_id: g.id, banned: ban }); g.banned = ban; err = ""; }
+    catch (ex) { err = String(ex.code).startsWith("http_5") || /banned_at|column/i.test(ex.message) ? "The server is not ready for bans yet. Run sql/2026-12-18-live-event-ban.sql on Neon, then try again." : ex.message; }
+    paint();
+  });
+  dlg.addEventListener("close", () => dlg.remove());
+  paint(); dlg.showModal(); await load();
+}
+
 function showProblem(e) {
   const signIn = e.code === "signed_out" || e.code === "admin_required";
   main.innerHTML = `<section class="lp-card"><span class="lp-kicker">LIVE EVENTS</span><h1>${signIn ? "Admin sign-in needed" : "Something went wrong"}</h1><p>${esc(e.message)}</p>
@@ -74,7 +115,7 @@ async function showList() {
       <label class="la-view">Phones open on <select data-view="${ev.id}">${VIEWS.map(([v, label]) => `<option value="${v}" ${viewOf(ev) === v ? "selected" : ""}>${label}</option>`).join("")}</select></label></div>
       <div class="la-event-actions"><a class="lp-btn" href="?event=${ev.id}">Run ▶</a><button type="button" data-copy="${esc(joinLink(ev.code))}">Copy link</button>
       <button type="button" data-toggle="${ev.id}" data-open="${ev.is_open ? 1 : 0}">${ev.is_open ? "Close joining" : "Reopen joining"}</button>
-      <button type="button" data-edit="${ev.id}">✎ Edit name</button><button type="button" class="la-danger" data-del="${ev.id}">🗑 Delete</button></div></article>`).join("") : '<p class="lp-muted">No events yet.</p>'}</section>`;
+      <button type="button" data-guests="${ev.id}">👥 Participants</button><button type="button" data-edit="${ev.id}">✎ Edit name</button><button type="button" class="la-danger" data-del="${ev.id}">🗑 Delete</button></div></article>`).join("") : '<p class="lp-muted">No events yet.</p>'}</section>`;
   document.getElementById("laCreate").addEventListener("submit", async (e) => {
     e.preventDefault();
     const err = e.currentTarget.querySelector(".lp-error"), button = e.currentTarget.querySelector("button");
@@ -104,6 +145,7 @@ async function showList() {
     try { await call("POST", { action: "delete_event", event_id: ev.id, confirm_code: code.trim() }); await showList(); }
     catch (ex) { await showNotice(ex.message, { title: "Could not delete the event", icon: "⚠" }); }
   }));
+  main.querySelectorAll("[data-guests]").forEach((b) => b.addEventListener("click", () => void openGuests(b.dataset.guests)));
   main.querySelectorAll("[data-view]").forEach((sel) => sel.addEventListener("change", async () => {
     const ev = byId(sel.dataset.view), before = viewOf(ev);
     sel.disabled = true;
@@ -160,10 +202,11 @@ async function runEvent() {
       onLectureQuestion: () => game.lectureShown(),
       mediaToken: async () => (await tokens())[0] || "",
       onConsoleClose: () => { location.href = "live-admin.html"; },
-      headerLinks: '<a class="hlp-head-link" href="live-admin.html">All events</a><button type="button" id="ccToggle" class="hlp-head-link cc-toggle"' + (CARDIOCOIN_AVAILABLE ? '' : ' disabled title="CardioCoin is not available now" style="opacity:.45;cursor:not-allowed"') + '>🏆 CardioCoin' + (CARDIOCOIN_AVAILABLE ? '' : ' · not available now') + '</button><button type="button" id="ecgOpen" class="hlp-head-link ecg-open">📈 ECG Demystified</button>'
+      headerLinks: '<a class="hlp-head-link" href="live-admin.html">All events</a><button type="button" id="ccToggle" class="hlp-head-link cc-toggle"' + (CARDIOCOIN_AVAILABLE ? '' : ' disabled title="CardioCoin is not available now" style="opacity:.45;cursor:not-allowed"') + '>🏆 CardioCoin' + (CARDIOCOIN_AVAILABLE ? '' : ' · not available now') + '</button><button type="button" id="ecgOpen" class="hlp-head-link ecg-open">📈 ECG Demystified</button><button type="button" id="guestsOpen" class="hlp-head-link cc-toggle">👥 Participants</button>'
     });
     const ecgAdmin = createEcgAdmin({ api: eventApi, mediaToken: async () => (await tokens())[0] || "" });
     document.getElementById("ecgOpen")?.addEventListener("click", () => void ecgAdmin.open());
+    document.getElementById("guestsOpen")?.addEventListener("click", () => void openGuests(eventParam));
     game.attach({ render: () => { live.render(); document.getElementById("ccToggle")?.classList.toggle("on", game.isOn()); }, presenter: live.isPresenter });
     document.getElementById("ccToggle")?.addEventListener("click", () => game.toggle());
     document.getElementById("ccToggle")?.classList.toggle("on", game.isOn());

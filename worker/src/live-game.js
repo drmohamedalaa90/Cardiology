@@ -56,7 +56,7 @@ async function fanBoard(sql, ep) {
     FROM public.live_game_fan_answers a
     JOIN public.live_games g ON g.id = a.game_id
     JOIN public.live_event_guests gu ON gu.guest_id = a.guest_id
-    WHERE g.episode_id = ${ep.id} AND g.scored_questions @> to_jsonb(a.question_id::text)
+    WHERE g.episode_id = ${ep.id} AND g.scored_questions @> to_jsonb(a.question_id::text) AND (to_jsonb(gu) ->> 'banned_at') IS NULL
     GROUP BY a.guest_id, gu.name
     ORDER BY points DESC, ms ASC, gu.name`;
 }
@@ -67,7 +67,7 @@ async function publicState(sql, ep, g) {
   const players = await sql`
     SELECT p.guest_id::text AS id, gu.name FROM public.live_episode_players p
     JOIN public.live_event_guests gu ON gu.guest_id = p.guest_id
-    WHERE p.episode_id = ${ep.id} ORDER BY p.registered_at`;
+    WHERE p.episode_id = ${ep.id} AND (to_jsonb(gu) ->> 'banned_at') IS NULL ORDER BY p.registered_at`;
   const games = await sql`
     SELECT g.id::text AS id, g.status, g.level, g.answer_state, g.contestant_id::text AS contestant_id, gu.name
     FROM public.live_games g LEFT JOIN public.live_event_guests gu ON gu.guest_id = g.contestant_id
@@ -114,7 +114,7 @@ async function publicGame(sql, g, players, games) {
   let answered = null, ranking = null;
   if (g.status === "qualifier" || g.status === "ready") {
     const rows = await sql`SELECT p.guest_id::text AS id, gu.name, p.speed_ms, p.speed_correct FROM public.live_game_players p
-      JOIN public.live_event_guests gu ON gu.guest_id = p.guest_id WHERE p.game_id = ${g.id} AND p.speed_answer IS NOT NULL`;
+      JOIN public.live_event_guests gu ON gu.guest_id = p.guest_id WHERE p.game_id = ${g.id} AND p.speed_answer IS NOT NULL AND (to_jsonb(gu) ->> 'banned_at') IS NULL`;
     answered = rows.length;
     // Speed ranking appears only after the speed question is closed.
     if (g.status === "ready") ranking = rows.filter((p) => p.speed_correct && !played.includes(p.id)).sort((a, b) => a.speed_ms - b.speed_ms).slice(0, 5).map((p) => ({ name: p.name, ms: p.speed_ms }));

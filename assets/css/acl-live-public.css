@@ -48,6 +48,23 @@
 .la-event-actions{display:flex;flex-wrap:wrap;gap:8px}
 .la-event-actions .lp-btn{min-height:42px}
 .la-event-actions button.la-danger{border-color:#e7a1ab;color:#b3172f}
+/* Participants dialog: ban a fake name */
+.la-guests{width:min(520px,94vw);max-height:84vh;padding:18px;border:1px solid #e3cf95;border-radius:18px;background:#fffaf0;color:#3b2a08;box-shadow:0 20px 60px rgba(8,30,60,.35)}
+.la-guests::backdrop{background:rgba(6,31,59,.55)}
+.la-guests-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.la-guests-head h2{margin:0;font-size:1.2rem}
+.la-guests-head h2 small{display:block;font-size:.8rem;font-weight:600;color:#8a6d2b}
+.la-guests-head button{border:0;background:transparent;font-size:1.2rem;cursor:pointer;color:#6b4706}
+.la-guests-q{width:100%;box-sizing:border-box;margin:12px 0 8px;padding:10px 12px;border:1px solid #e3cf95;border-radius:12px;font:inherit;font-size:16px;background:#fff}
+.la-guests-list{list-style:none;margin:0;padding:0;max-height:56vh;overflow:auto}
+.la-guests-list li{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 4px;border-bottom:1px solid #f0e2b8}
+.la-guests-list li span{display:flex;flex-direction:column;min-width:0}
+.la-guests-list li b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.la-guests-list li small{color:#8a6d2b;font-size:.78rem}
+.la-guests-list li.is-banned b{text-decoration:line-through;color:#9a8a6a}
+.la-guests-list li.is-banned small{color:#b3172f;font-weight:800}
+.la-guests-list button{flex:none;min-height:36px;padding:6px 12px;border:1px solid #d9bd6c;border-radius:10px;background:#fff;color:#4c350b;font:inherit;font-weight:850;cursor:pointer}
+.la-guests-list button.la-danger{border-color:#e7a1ab;color:#b3172f}
 .la-event-actions button{min-height:42px;padding:8px 13px;border:1px solid #d9bd6c;border-radius:12px;background:#fff;color:#4c350b;font:inherit;font-weight:850;cursor:pointer}
 .hlp-head-link,.hlp-console-head a{display:inline-flex;align-items:center;min-height:38px;padding:7px 12px;border:1px solid #d9bd6c;border-radius:10px;background:#fff;color:#4c350b;font-size:.85rem;font-weight:800;text-decoration:none}
 
@@ -534,6 +551,8 @@
 .lp-tabs button.is-off:not([aria-pressed="true"]){opacity:.55}
 .lp-view-game #lpEcg,.lp-view-game #lpLive{display:none!important}
 .lp-soon{text-align:center}
+.lp-banned{text-align:center}
+.lp-banned-icon{display:block;font-size:2.6rem;line-height:1;margin-bottom:8px}
 .lp-soon-icon{display:block;font-size:2.4rem;line-height:1;margin-bottom:8px;filter:grayscale(.4)}
 @media (max-width:420px){.lp-tabs button{font-size:.84rem;padding:0 4px}}
 @media (prefers-reduced-motion:reduce){.lp-dot{animation:none}}

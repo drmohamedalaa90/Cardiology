@@ -137,7 +137,7 @@ export async function livePollCore({ request, url, sql, env, origin, reply, body
         LEFT JOIN public.profiles p ON p.id = r.user_id
         LEFT JOIN public.live_event_guests g ON g.guest_id::text = r.user_id
         LEFT JOIN public.special_course_seats s ON s.module_id = ${moduleId} AND s.user_id = r.user_id
-        WHERE r.poll_id = ${poll.id} AND (${!correctOnly} OR r.is_correct)
+        WHERE r.poll_id = ${poll.id} AND (${!correctOnly} OR r.is_correct) AND (g.guest_id IS NULL OR (to_jsonb(g) ->> 'banned_at') IS NULL)
         ORDER BY r.response_ms, r.responded_at LIMIT ${LIST_KINDS[list]}`;
       // "Fastest" lists only correct answers when the question has a key; nobody right means an empty list.
       const rows = await listRows(onlyCorrect);
@@ -395,7 +395,7 @@ async function guestFromRequest(request, env, sql, event) {
   try {
     const { payload } = await jwtVerify(match[1], ticketKey(env), { issuer: "acl-neon-api", audience: "acl-live-guest", algorithms: ["HS256"] });
     if (payload.ev !== event.id || !UUID_RE.test(String(payload.sub || ""))) return null;
-    const [g] = await sql`SELECT guest_id::text AS id, name FROM public.live_event_guests WHERE guest_id = ${payload.sub} AND event_id = ${event.id}`;
+    const [g] = await sql`SELECT g.guest_id::text AS id, g.name, to_jsonb(g) ->> 'banned_at' AS banned_at FROM public.live_event_guests g WHERE g.guest_id = ${payload.sub} AND g.event_id = ${event.id}`;
     return g || null;
   } catch {
     return null;
@@ -425,6 +425,7 @@ export async function handleEventPublic({ request, url, sql, env, origin, reply 
     return reply({ ok: true, token, name, event: publicEvent(event) }, 200, origin);
   }
   const guest = await guestFromRequest(request, env, sql, event);
+  if (guest?.banned_at) return reply({ error: "banned", message: "The host removed you from this event." }, 403, origin);
   if (!guest) {
     if (request.method === "GET") return reply({ event: publicEvent(event), joined: false }, 200, origin);
     return reply({ error: "join_first", message: "Join the event with your name first." }, 401, origin);
@@ -450,7 +451,7 @@ export async function handleEventAdmin({ request, url, sql, env, origin, reply, 
     if (request.method === "GET") {
       const events = await sql`
         SELECT e.id::text AS id, e.code, e.title, e.is_open, e.created_at, to_jsonb(e) ->> 'default_view' AS default_view,
-          (SELECT count(*)::int FROM public.live_event_guests g WHERE g.event_id = e.id) AS guests,
+          (SELECT count(*)::int FROM public.live_event_guests g WHERE g.event_id = e.id AND (to_jsonb(g) ->> 'banned_at') IS NULL) AS guests,
           (SELECT count(*)::int FROM public.hall_polls p WHERE p.module_id = 'event-' || e.id::text) AS questions
         FROM public.live_events e ORDER BY e.created_at DESC LIMIT 200`;
       return reply({ events }, 200, origin);
@@ -493,11 +494,26 @@ export async function handleEventAdmin({ request, url, sql, env, origin, reply, 
     });
     return reply({ ok: true, deleted: event.id }, 200, origin);
   }
+  // Participants: the host sees everyone who joined and can ban a fake name (or lift the ban).
+  if (request.method === "GET" && url.searchParams.get("guests")) {
+    const guests = await sql`SELECT g.guest_id::text AS id, g.name, g.joined_at, to_jsonb(g) ->> 'banned_at' AS banned_at
+      FROM public.live_event_guests g WHERE g.event_id = ${event.id} ORDER BY g.joined_at DESC LIMIT 2000`;
+    return reply({ guests: guests.map((g) => ({ ...g, banned: !!g.banned_at })) }, 200, origin);
+  }
+  if (body.action === "ban_guest") {
+    const guestId = String(body.guest_id || "");
+    if (!UUID_RE.test(guestId)) return reply({ error: "invalid_guest" }, 400, origin);
+    const rows = body.banned === false
+      ? await sql`UPDATE public.live_event_guests SET banned_at = NULL WHERE guest_id = ${guestId} AND event_id = ${event.id} RETURNING guest_id`
+      : await sql`UPDATE public.live_event_guests SET banned_at = coalesce(banned_at, now()) WHERE guest_id = ${guestId} AND event_id = ${event.id} RETURNING guest_id`;
+    if (!rows.length) return reply({ error: "guest_not_found", message: "This participant is no longer in the event." }, 404, origin);
+    return reply({ ok: true, banned: body.banned !== false }, 200, origin);
+  }
   if ((request.method === "GET" && url.searchParams.get("game")) || String(body.action || "").startsWith("game_"))
     return gameAdmin({ sql, env, origin, reply, body, event, method: request.method });
   if ((request.method === "GET" && url.searchParams.get("ecg")) || String(body.action || "").startsWith("ecg_"))
     return ecgAdmin({ sql, origin, reply, body, event, method: request.method });
-  const [{ guests }] = await sql`SELECT count(*)::int AS guests FROM public.live_event_guests WHERE event_id = ${event.id}`;
+  const [{ guests }] = await sql`SELECT count(*)::int AS guests FROM public.live_event_guests g WHERE g.event_id = ${event.id} AND (to_jsonb(g) ->> 'banned_at') IS NULL`;
   return livePollCore({ request, url, sql, env, origin, reply, body, moduleId: "event-" + event.id, admin: true, userId: String(links[0].profile_id),
     sessions: async () => eventSessions(), extra: { event: publicEvent(event), guests } });
 }

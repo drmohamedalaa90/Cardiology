@@ -210,7 +210,7 @@ function adminQuiz(quiz) {
 async function results(sql, eventId, quiz, now) {
   if (!quiz) return [];
   const rows = await sql`SELECT a.guest_id::text AS guest_id, g.name, a.started_at, a.deadline, a.pos, a.view, a.shown_at, a.answers, a.finished_at, a.score, a.left_count
-    FROM public.live_ecg_attempts a JOIN public.live_event_guests g ON g.guest_id = a.guest_id WHERE a.event_id = ${eventId}`;
+    FROM public.live_ecg_attempts a JOIN public.live_event_guests g ON g.guest_id = a.guest_id WHERE a.event_id = ${eventId} AND (to_jsonb(g) ->> 'banned_at') IS NULL`;
   const out = [];
   for (let r of rows) {
     r = await finalizeIfLate(sql, eventId, r, quiz, now);
