@@ -69,6 +69,7 @@
 .ecg-sugg{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
 .ecg-sugg:empty{display:none}
 .ecg-sugg button{padding:6px 11px;border-radius:8px;border:1px solid var(--ecg-line);background:rgba(61,255,143,.08);color:var(--ecg-soft);font:inherit;font-size:.85rem;cursor:pointer}
+body.ecg-zoom-open{overflow:hidden}
 .ecg-zoom{position:fixed;inset:0;z-index:50;display:flex;flex-direction:column;background:var(--ecg-ink)}
 .ecg-zoom-scroll{flex:1;overflow:auto;background:var(--ecg-paper);touch-action:pan-x pan-y pinch-zoom}
 .ecg-zoom-scroll img{display:block;max-width:none;-webkit-touch-callout:none}

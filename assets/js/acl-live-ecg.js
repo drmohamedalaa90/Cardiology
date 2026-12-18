@@ -51,7 +51,7 @@ function splitStem(stem) {
 }
 
 export function createEcgGuest({ api, host, onChange = () => {} }) {
-  const st = { quiz: null, attempt: null, offset: 0, question: null, view: "", busy: false, msg: "", note: "", left: null, loaded: false, zoom: 0, typed: "" };
+  const st = { quiz: null, attempt: null, offset: 0, question: null, view: "", busy: false, msg: "", note: "", left: null, loaded: false, typed: "", hiddenAt: 0, resumeChecked: false };
   const now = () => Date.now() + st.offset;
   const set = (d) => {
     if (!d) return;
@@ -63,6 +63,7 @@ export function createEcgGuest({ api, host, onChange = () => {} }) {
   async function load() {
     try { set(await api("GET", null, "&ecg=1")); } catch {}
     paint(); onChange();
+    if (!st.resumeChecked && st.loaded) { st.resumeChecked = true; await resumeAfterReload(); }
   }
   async function send(body, opts) {
     st.busy = true; st.msg = ""; paint();
@@ -70,30 +71,94 @@ export function createEcgGuest({ api, host, onChange = () => {} }) {
     catch (e) { st.msg = e.message; if (["stale", "not_started", "busy"].includes(e.code)) { st.question = null; await load(); } return null; }
     finally { st.busy = false; paint(); onChange(); }
   }
-  // Shows the next ECG on this screen (a new view id for every ECG).
-  async function next() {
-    st.view = nonce(); st.typed = ""; st.zoom = 0;
+  // Shows the next ECG on this screen (a new view id for every ECG; the same one when resuming).
+  async function next(resumeView = "") {
+    st.view = resumeView || nonce(); st.typed = ""; closeZoom();
     const d = await send({ action: "ecg_view", view: st.view });
-    if (!d) return;
+    if (!d) { clearResume(); return; }
     if (d.left_before) st.note = "The ECG that was open when you left the screen was counted as wrong.";
     st.question = d.question || null;
-    if (!st.question) st.view = "";
+    if (!st.question) { st.view = ""; clearResume(); } else saveResume();
     paint(); onChange();
-    if (st.question) document.getElementById("ecgAns")?.focus({ preventScroll: true });
+    // On a phone, focusing would pop the keyboard up over the ECG.
+    if (st.question && matchMedia("(pointer: fine)").matches) document.getElementById("ecgAns")?.focus({ preventScroll: true });
   }
 
-  // Leaving the screen while an ECG is shown: it counts as wrong (the server decides; this reports it at once).
+  // Leaving the screen while an ECG is shown counts it as wrong (the server decides).
+  // Brief interruptions are forgiven: coming back within HIDE_GRACE (a rotation, an in-app browser
+  // redrawing, a notification), or this same tab reloading within RELOAD_GRACE, keeps the same ECG.
+  // The view id is kept in this tab's sessionStorage, so another tab or device still counts as leaving.
+  const HIDE_GRACE = 3000, RELOAD_GRACE = 10000, RESUME = "acl-ecg-resume";
+  function saveResume(extra = {}) {
+    if (!st.question) return;
+    try { sessionStorage.setItem(RESUME, JSON.stringify({ i: st.question.i, view: st.view, ...extra })); } catch {}
+  }
+  function readResume() { try { return JSON.parse(sessionStorage.getItem(RESUME) || "null"); } catch { return null; } }
+  function clearResume() { try { sessionStorage.removeItem(RESUME); } catch {} }
+  function reportLeft(i, view, reason) {
+    st.left = { i, view };
+    st.question = null; closeZoom(); clearResume();
+    void api("POST", { action: "ecg_left", view, reason }, "", { keepalive: true }).then((d) => { set(d); paint(); onChange(); }, () => {});
+  }
   function leaving(reason) {
     if (!st.question || st.left) return;
-    st.left = { i: st.question.i, view: st.view };
-    st.question = null;
-    void api("POST", { action: "ecg_left", view: st.left.view, reason }, "", { keepalive: true }).then(set, () => {});
+    reportLeft(st.question.i, st.view, reason);
+    paint(); onChange();
+  }
+  // After a reload of this tab: bring the same ECG back, or count it if the page was gone too long.
+  async function resumeAfterReload() {
+    const saved = readResume(), a = st.attempt;
+    if (!saved || !a || a.done || saved.i !== a.pos || !saved.view) { clearResume(); return; }
+    if (saved.hiddenAt && Date.now() - saved.hiddenAt > RELOAD_GRACE) { reportLeft(saved.i, saved.view, "closed"); paint(); onChange(); return; }
+    await next(saved.view);
   }
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "hidden") leaving("hidden");
+    if (document.visibilityState === "hidden") {
+      if (st.question && !st.hiddenAt) { st.hiddenAt = Date.now(); saveResume({ hiddenAt: st.hiddenAt }); }
+      return;
+    }
+    const away = st.hiddenAt ? Date.now() - st.hiddenAt : 0;
+    st.hiddenAt = 0;
+    if (st.question) { if (away > HIDE_GRACE) leaving("hidden"); else saveResume(); }
     else if (st.left) { paint(); onChange(); void load(); }
   });
-  addEventListener("pagehide", () => leaving("closed"));
+  addEventListener("pagehide", () => { if (st.question) saveResume({ hiddenAt: st.hiddenAt || Date.now() }); });
+
+  // Enlarged ECG: its own layer over the page, so changing the zoom never rebuilds the quiz,
+  // never moves the focus to the answer box (no keyboard popping up) and keeps the spot being read.
+  let zoomEl = null, zoom = 2;
+  function closeZoom() { zoomEl?.remove(); zoomEl = null; document.body.classList.remove("ecg-zoom-open"); }
+  function setZoom(z) {
+    if (!zoomEl) return;
+    const box = zoomEl.querySelector(".ecg-zoom-scroll"), img = box.querySelector("img");
+    const cx = (box.scrollLeft + box.clientWidth / 2) / (box.scrollWidth || 1), cy = (box.scrollTop + box.clientHeight / 2) / (box.scrollHeight || 1);
+    zoom = Math.min(4, Math.max(1, z));
+    img.style.width = zoom * 100 + "%";
+    zoomEl.querySelector(".ecg-zoom-bar b").textContent = zoom + "×";
+    box.scrollLeft = cx * box.scrollWidth - box.clientWidth / 2;
+    box.scrollTop = cy * box.scrollHeight - box.clientHeight / 2;
+  }
+  function openZoom() {
+    if (!st.question) return;
+    document.activeElement?.blur?.();
+    closeZoom();
+    zoomEl = document.createElement("div");
+    zoomEl.className = "ecg-zoom";
+    zoomEl.innerHTML = `<div class="ecg-zoom-scroll"><img src="${esc(st.question.image)}" alt="ECG ${st.question.i + 1} enlarged" draggable="false"></div>
+      <div class="ecg-zoom-bar"><button type="button" data-z="-1" aria-label="Zoom out">−</button><b></b><button type="button" data-z="1" aria-label="Zoom in">+</button><button type="button" data-z="close">✕ Close</button></div>
+      <p>Pinch or use + / −. Turning the phone sideways shows more.</p>`;
+    zoomEl.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-z]"); if (!b) return;
+      if (b.dataset.z === "close") closeZoom(); else setZoom(zoom + Number(b.dataset.z));
+    });
+    zoomEl.addEventListener("contextmenu", (e) => e.preventDefault());
+    document.body.append(zoomEl);
+    document.body.classList.add("ecg-zoom-open");
+    const img = zoomEl.querySelector("img");
+    const fit = () => setZoom(zoom);
+    if (img.complete) fit(); else img.addEventListener("load", fit, { once: true });
+    setZoom(zoom);
+  }
 
   const tick = () => {
     host.querySelectorAll("[data-until]").forEach((el) => { el.textContent = clock((Number(el.dataset.until) - now()) / 1000); });
@@ -137,9 +202,7 @@ export function createEcgGuest({ api, host, onChange = () => {} }) {
         <form class="ecg-answer" data-e="answer"><label for="ecgAns" class="${ask ? "is-ask" : ""}">${esc(ask || "Your diagnosis")}</label>
           <input id="ecgAns" autocomplete="off" autocapitalize="sentences" spellcheck="false" maxlength="200" enterkeyhint="send" value="${esc(st.typed)}" placeholder="Type your answer">
           <button type="submit" class="ecg-cta" ${st.typed.trim() && !st.busy ? "" : "disabled"}>${i + 1 === a.count ? "Submit the last ECG ✓" : "Submit & next ECG ➜"}</button></form>
-        <p class="ecg-warn">⚠ Stay on this screen · no going back</p>${msg}
-        ${st.zoom ? `<div class="ecg-zoom" data-e="zoomout"><div class="ecg-zoom-scroll"><img src="${esc(st.question.image)}" alt="ECG ${i + 1} enlarged" style="width:${st.zoom * 100}%" draggable="false"></div>
-          <div class="ecg-zoom-bar"><button type="button" data-e="zminus">−</button><b>${st.zoom}×</b><button type="button" data-e="zplus">+</button><button type="button" data-e="zclose">✕ Close</button></div><p>Pinch or use + / −. Turning the phone sideways shows more.</p></div>` : ""}`;
+        <p class="ecg-warn">⚠ Stay on this screen · no going back</p>${msg}`;
     }
     // Came back after leaving the screen.
     if (st.left && a && !a.done) {
@@ -168,6 +231,7 @@ export function createEcgGuest({ api, host, onChange = () => {} }) {
       <button type="submit" class="ecg-cta" ${st.busy ? "disabled" : ""}>Start the quiz ▶</button></form>${msg}`;
   }
   function paint() {
+    if (!st.question) closeZoom();
     const focused = document.activeElement?.id, caret = document.activeElement?.selectionStart;
     const code = document.getElementById("ecgCode")?.value;
     host.innerHTML = `<section class="ecg-card ${st.question ? "is-q" : ""}">${body()}</section>`;
@@ -210,10 +274,7 @@ export function createEcgGuest({ api, host, onChange = () => {} }) {
       if (await send({ action: "ecg_appeal", i, reason: String(reason).trim() })) await showNotice("Sent. The host will review it; the result shows here.", { title: "Review requested", icon: "🙋" });
       return;
     }
-    if (a === "zoom") { st.zoom = 2; paint(); return; }
-    if (a === "zplus") { st.zoom = Math.min(4, st.zoom + 1); paint(); return; }
-    if (a === "zminus") { st.zoom = Math.max(1, st.zoom - 1); paint(); return; }
-    if (a === "zclose") { st.zoom = 0; paint(); return; }
+    if (a === "zoom") { openZoom(); return; }
   });
   host.addEventListener("contextmenu", (e) => { if (e.target.closest(".ecg-card img")) e.preventDefault(); });
 
