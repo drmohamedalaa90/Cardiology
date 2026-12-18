@@ -11,6 +11,9 @@ const main = document.getElementById("laMain");
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const eventParam = new URLSearchParams(location.search).get("event") || "";
 const joinLink = (code) => PUBLIC_BASE + "?e=" + code;
+// The tab participants' phones open on. Quizzes unless the host changes it.
+const VIEWS = [["ecg", "📈 Quizzes"], ["lecture", "🗳 Lectures"], ["game", "🏆 CardioCoin"]];
+const viewOf = (ev) => (VIEWS.some(([v]) => v === ev.default_view) ? ev.default_view : "ecg");
 
 async function tokens() {
   const list = [];
@@ -67,7 +70,8 @@ async function showList() {
     <form id="laCreate" class="lp-form lp-inline"><label for="laTitle">New event title</label><input id="laTitle" maxlength="120" placeholder="e.g. Cardiology Day · Grand Round" required><button type="submit">+ Create event</button><p class="lp-error" role="alert"></p></form></section>
     <section class="la-events">${data.events.length ? data.events.map((ev) => `<article class="la-event ${ev.is_open ? "" : "is-closed"}">
       <div class="la-event-main"><small>${new Date(ev.created_at).toLocaleDateString()} · ${ev.guests} joined · ${ev.questions} questions</small><h2>${esc(ev.title)}</h2>
-      <div class="la-code"><b>${esc(ev.code)}</b><span>${esc(joinLink(ev.code))}</span></div></div>
+      <div class="la-code"><b>${esc(ev.code)}</b><span>${esc(joinLink(ev.code))}</span></div>
+      <label class="la-view">Phones open on <select data-view="${ev.id}">${VIEWS.map(([v, label]) => `<option value="${v}" ${viewOf(ev) === v ? "selected" : ""}>${label}</option>`).join("")}</select></label></div>
       <div class="la-event-actions"><a class="lp-btn" href="?event=${ev.id}">Run ▶</a><button type="button" data-copy="${esc(joinLink(ev.code))}">Copy link</button>
       <button type="button" data-toggle="${ev.id}" data-open="${ev.is_open ? 1 : 0}">${ev.is_open ? "Close joining" : "Reopen joining"}</button>
       <button type="button" data-edit="${ev.id}">✎ Edit name</button><button type="button" class="la-danger" data-del="${ev.id}">🗑 Delete</button></div></article>`).join("") : '<p class="lp-muted">No events yet.</p>'}</section>`;
@@ -99,6 +103,16 @@ async function showList() {
     if (code.trim().toUpperCase() !== ev.code) { await showNotice("The code did not match, so nothing was deleted.", { title: "Not deleted", icon: "ℹ" }); return; }
     try { await call("POST", { action: "delete_event", event_id: ev.id, confirm_code: code.trim() }); await showList(); }
     catch (ex) { await showNotice(ex.message, { title: "Could not delete the event", icon: "⚠" }); }
+  }));
+  main.querySelectorAll("[data-view]").forEach((sel) => sel.addEventListener("change", async () => {
+    const ev = byId(sel.dataset.view), before = viewOf(ev);
+    sel.disabled = true;
+    try { await call("POST", { action: "update_event", event_id: ev.id, default_view: sel.value }); ev.default_view = sel.value; }
+    catch (ex) {
+      sel.value = before;
+      await showNotice(String(ex.code).startsWith("http_5") || /default_view|column/i.test(ex.message) ? "The server is not ready for this setting yet. Run sql/2026-12-18-live-event-default-view.sql on Neon, then try again." : ex.message, { title: "Could not change the opening tab", icon: "⚠" });
+    }
+    sel.disabled = false;
   }));
   main.querySelectorAll("[data-toggle]").forEach((b) => b.addEventListener("click", async () => {
     b.disabled = true;

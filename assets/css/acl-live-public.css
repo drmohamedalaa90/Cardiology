@@ -43,6 +43,8 @@
 .la-code{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
 .la-code b{padding:4px 10px;border-radius:10px;background:#082f57;color:#fff;font-size:1.1rem;letter-spacing:.16em}
 .la-code span{color:#6b5a35;font-size:.8rem;word-break:break-all}
+.la-view{display:inline-flex;align-items:center;gap:8px;margin-top:10px;color:#6b4706;font-size:.85rem;font-weight:700}
+.la-view select{padding:6px 10px;border:1px solid #e3cf95;border-radius:10px;background:#fffaf0;color:#082f57;font:inherit;font-weight:800;cursor:pointer}
 .la-event-actions{display:flex;flex-wrap:wrap;gap:8px}
 .la-event-actions .lp-btn{min-height:42px}
 .la-event-actions button.la-danger{border-color:#e7a1ab;color:#b3172f}
@@ -527,6 +529,13 @@
 .lp-dot[hidden]{display:none}
 @keyframes lp-dot{70%{box-shadow:0 0 0 8px rgba(224,72,72,0)}100%{box-shadow:0 0 0 0 rgba(224,72,72,0)}}
 .lp-view-lecture #lpGame{display:none!important}
+/* Three participant tabs: Lectures · Quizzes · CardioCoin */
+.lp-tabs{grid-template-columns:repeat(3,1fr)}
+.lp-tabs button.is-off:not([aria-pressed="true"]){opacity:.55}
+.lp-view-game #lpEcg,.lp-view-game #lpLive{display:none!important}
+.lp-soon{text-align:center}
+.lp-soon-icon{display:block;font-size:2.4rem;line-height:1;margin-bottom:8px;filter:grayscale(.4)}
+@media (max-width:420px){.lp-tabs button{font-size:.84rem;padding:0 4px}}
 @media (prefers-reduced-motion:reduce){.lp-dot{animation:none}}
 /* Ask a friend: name search */
 .cc-fq{display:block;width:100%;box-sizing:border-box;margin:6px 0 2px;padding:8px 12px;border-radius:999px;border:1.5px solid #b9c4ea;background:#0b1450;color:#fff;font:inherit;font-size:16px}

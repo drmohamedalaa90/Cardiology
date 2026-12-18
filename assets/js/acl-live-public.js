@@ -88,30 +88,33 @@ async function start() {
   eventInfo = state.event; myName = state.name;
   document.title = eventInfo.title + " · ACL Live";
   main.innerHTML = `<nav id="lpTabs" class="lp-tabs" hidden aria-label="Choose what to answer">
-      <button type="button" data-tab="lecture">🗳 Lecture</button><button type="button" data-tab="game">🏆 CardioCoin<i class="lp-dot" hidden></i></button><button type="button" data-tab="ecg" hidden>📈 ECG Demystified<i class="lp-dot" hidden></i></button></nav>
-    <div id="lpGame" class="lp-live" hidden></div><div id="lpEcg" class="lp-live"></div><div id="lpLive" class="lp-live"></div>`;
+      <button type="button" data-tab="lecture">🗳 Lectures<i class="lp-dot" hidden></i></button><button type="button" data-tab="ecg">📈 Quizzes<i class="lp-dot" hidden></i></button><button type="button" data-tab="game">🏆 CardioCoin<i class="lp-dot" hidden></i></button></nav>
+    <div id="lpGame" class="lp-live" hidden></div><div id="lpSoon" class="lp-live" hidden><section class="lp-wait lp-soon"><span class="lp-soon-icon" aria-hidden="true">🏆</span><h2>CardioCoin is not available now</h2><p>When the host starts a CardioCoin episode it opens here.</p></section></div><div id="lpEcg" class="lp-live"></div><div id="lpLive" class="lp-live"></div>`;
   const game = createGameGuest({ api, host: document.getElementById("lpGame") });
   // The ECG quiz: self-paced with a passcode. While an ECG is on screen nothing else may take the screen.
   const ecg = createEcgGuest({ api, host: document.getElementById("lpEcg"), onChange: () => { syncTabs(); live?.render(); } });
-  // While a CardioCoin episode runs, the attendee can switch between the lecture questions and the game.
-  // The lecture questions are always the default; the game opens by itself for the hot seat or a friend call.
-  const tabs = document.getElementById("lpTabs");
-  let view = "lecture", seenQ = "", live = null, ecgResumed = false;
+  // Three tabs, always there: Lectures, Quizzes (the ECG quiz) and CardioCoin.
+  // The phone opens on the event's default tab, chosen by the host (Quizzes unless changed).
+  // The game still opens by itself for the hot seat or a friend call; a new lecture question opens Lectures.
+  const tabs = document.getElementById("lpTabs"), soon = document.getElementById("lpSoon");
+  let view = ["lecture", "ecg", "game"].includes(eventInfo.default_view) ? eventInfo.default_view : "ecg";
+  let seenQ = "", live = null, ecgResumed = false, lectureNew = false;
   const syncTabs = () => {
-    const on = game.memberOverride(), ecgOn = ecg.available(), busy = ecg.inQuestion();
+    const on = game.memberOverride(), busy = ecg.inQuestion();
     if (!ecgResumed && ecg.inProgress()) { ecgResumed = true; view = "ecg"; } // came back mid-quiz
     if (busy) view = "ecg";
     else if (on && game.urgent()) view = "game"; // called to the hot seat or as a friend: back to the game
-    if ((view === "game" && !on) || (view === "ecg" && !ecgOn)) view = "lecture";
-    tabs.hidden = !(on || ecgOn) || busy;
-    tabs.querySelector('[data-tab="game"]').hidden = !on;
-    tabs.querySelector('[data-tab="ecg"]').hidden = !ecgOn;
-    tabs.style.gridTemplateColumns = `repeat(${1 + on + ecgOn}, 1fr)`;
-    main.classList.toggle("lp-view-lecture", (on || ecgOn) && view === "lecture");
+    if (view === "lecture") lectureNew = false;
+    tabs.hidden = busy;
+    soon.hidden = !(view === "game" && !on);
+    main.classList.toggle("lp-view-lecture", view === "lecture");
     main.classList.toggle("lp-view-ecg", view === "ecg");
+    main.classList.toggle("lp-view-game", view === "game");
     tabs.querySelectorAll("[data-tab]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.tab === view)));
+    tabs.querySelector('[data-tab="game"]').classList.toggle("is-off", !on);
     const q = game.questionKey();
     if (view === "game") seenQ = q;
+    tabs.querySelector('[data-tab="lecture"] .lp-dot').hidden = !(view !== "lecture" && lectureNew);
     tabs.querySelector('[data-tab="game"] .lp-dot').hidden = !(view !== "game" && q && q !== seenQ);
     tabs.querySelector('[data-tab="ecg"] .lp-dot').hidden = !(view !== "ecg" && ecg.pending());
   };
@@ -128,7 +131,9 @@ async function start() {
     location.reload();
   });
   live = await startLive({ api, key: "event-" + eventInfo.id, mode: "page", memberHost: host, waitingHtml, sessionWord: "LECTURE", mediaToken: async () => "",
-    onGame: (g, now) => game.onGame(g, now), memberOverride: () => game.memberOverride() && view === "game" });
+    onGame: (g, now) => game.onGame(g, now), memberOverride: () => view !== "lecture",
+    // A new lecture question: show it, unless an ECG quiz attempt is running (then a dot on Lectures).
+    onLectureQuestion: () => { if (ecg.inProgress() || ecg.inQuestion()) lectureNew = true; else view = "lecture"; syncTabs(); } });
   game.attach({ render: () => { syncTabs(); live.render(); } });
   void ecg.load();
   // If the live connection drops, keep the game fresh by asking now and then.

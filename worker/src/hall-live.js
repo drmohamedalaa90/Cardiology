@@ -384,7 +384,10 @@ const CODE_RE = /^[A-Z2-9]{6}$/;
 const CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const GUEST_LIMIT = 2000;
 const eventSessions = () => Array.from({ length: 20 }, (_, i) => ({ session_number: i + 1, title: "Lecture " + (i + 1) }));
-const publicEvent = (e) => e && { id: e.id, code: e.code, title: e.title, is_open: e.is_open };
+// Which tab participants' phones open on: lecture (Lectures), ecg (Quizzes), game (CardioCoin).
+const EVENT_VIEWS = ["lecture", "ecg", "game"];
+const eventView = (v) => (EVENT_VIEWS.includes(v) ? v : "ecg");
+const publicEvent = (e) => e && { id: e.id, code: e.code, title: e.title, is_open: e.is_open, default_view: eventView(e.default_view) };
 
 async function guestFromRequest(request, env, sql, event) {
   const match = (request.headers.get("Authorization") || "").match(/^Bearer\s+(.+)$/);
@@ -408,7 +411,7 @@ export async function handleEventPublic({ request, url, sql, env, origin, reply 
   }
   const code = String((request.method === "GET" ? url.searchParams.get("code") : body.code) || "").trim().toUpperCase();
   if (!CODE_RE.test(code)) return reply({ error: "invalid_code", message: "Check the event code." }, 400, origin);
-  const [event] = await sql`SELECT id::text AS id, code, title, is_open FROM public.live_events WHERE code = ${code}`;
+  const [event] = await sql`SELECT e.id::text AS id, e.code, e.title, e.is_open, to_jsonb(e) ->> 'default_view' AS default_view FROM public.live_events e WHERE e.code = ${code}`;
   if (!event) return reply({ error: "event_not_found", message: "No live event has this code." }, 404, origin);
   if (body.action === "join") {
     if (!event.is_open) return reply({ error: "event_closed", message: "This event is closed." }, 403, origin);
@@ -446,7 +449,7 @@ export async function handleEventAdmin({ request, url, sql, env, origin, reply, 
   if (!eventId) {
     if (request.method === "GET") {
       const events = await sql`
-        SELECT e.id::text AS id, e.code, e.title, e.is_open, e.created_at,
+        SELECT e.id::text AS id, e.code, e.title, e.is_open, e.created_at, to_jsonb(e) ->> 'default_view' AS default_view,
           (SELECT count(*)::int FROM public.live_event_guests g WHERE g.event_id = e.id) AS guests,
           (SELECT count(*)::int FROM public.hall_polls p WHERE p.module_id = 'event-' || e.id::text) AS questions
         FROM public.live_events e ORDER BY e.created_at DESC LIMIT 200`;
@@ -467,13 +470,17 @@ export async function handleEventAdmin({ request, url, sql, env, origin, reply, 
     return reply({ error: "event_required" }, 400, origin);
   }
   if (!UUID_RE.test(eventId)) return reply({ error: "invalid_event" }, 400, origin);
-  const [event] = await sql`SELECT id::text AS id, code, title, is_open FROM public.live_events WHERE id = ${eventId}`;
+  const [event] = await sql`SELECT e.id::text AS id, e.code, e.title, e.is_open, to_jsonb(e) ->> 'default_view' AS default_view FROM public.live_events e WHERE e.id = ${eventId}`;
   if (!event) return reply({ error: "event_not_found", message: "This event no longer exists." }, 404, origin);
   if (body.action === "update_event") {
     const title = body.title !== undefined ? cleanText(body.title, 120) : event.title;
     if (!title) return reply({ error: "title_required", message: "Give the event a title." }, 400, origin);
     const isOpen = body.is_open !== undefined ? !!body.is_open : event.is_open;
     await sql`UPDATE public.live_events SET title = ${title}, is_open = ${isOpen} WHERE id = ${event.id}`;
+    if (body.default_view !== undefined) {
+      if (!EVENT_VIEWS.includes(body.default_view)) return reply({ error: "invalid_view", message: "Choose Lectures, Quizzes or CardioCoin." }, 400, origin);
+      await sql`UPDATE public.live_events SET default_view = ${body.default_view} WHERE id = ${event.id}`;
+    }
     return reply({ ok: true }, 200, origin);
   }
   if (body.action === "delete_event") {
