@@ -33,6 +33,23 @@ const DIAGNOSES = ["Normal sinus rhythm", "Sinus tachycardia", "Sinus bradycardi
   "Premature ventricular complexes", "Premature atrial complexes", "Ventricular bigeminy", "Dextrocardia", "Limb lead reversal"];
 
 /* ===================== PARTICIPANT (phone) ===================== */
+// The host's hint: its last line (the question, e.g. "What is the rhythm?") labels the answer box,
+// the rest stays above the ECG. On one line: the last sentence, or a trailing question that
+// starts with a question word ("... palpitations What is the rhythm?").
+const ASK_RE = /(?:^|\s)((?:What|Which|How|Why|Where|When|Who|Is|Are|Does|Do|Can|Name|Identify|Describe|Give|Diagnose|Interpret)\b[^?]*\?)\s*$/;
+function splitStem(stem) {
+  const text = String(stem || "").trim();
+  if (!text) return { context: "", ask: "" };
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (lines.length > 1) return { context: lines.slice(0, -1).join(" "), ask: lines[lines.length - 1] };
+  const sentence = text.match(/^(.*[.!?])\s+([^.!?]+\?)$/);
+  if (sentence) return { context: sentence[1].trim(), ask: sentence[2].trim() };
+  const q = text.match(ASK_RE);
+  if (q && q.index > 0) return { context: text.slice(0, q.index).trim().replace(/[,;:\s]+$/, ""), ask: q[1].trim() };
+  if (/\?$/.test(text)) return { context: "", ask: text };
+  return { context: text, ask: "" };
+}
+
 export function createEcgGuest({ api, host, onChange = () => {} }) {
   const st = { quiz: null, attempt: null, offset: 0, question: null, view: "", busy: false, msg: "", note: "", left: null, loaded: false, zoom: 0, typed: "" };
   const now = () => Date.now() + st.offset;
@@ -113,13 +130,12 @@ export function createEcgGuest({ api, host, onChange = () => {} }) {
     // An ECG on screen.
     if (st.question && a && !a.done) {
       const i = st.question.i;
-      const sugg = st.typed.length >= 2 ? DIAGNOSES.filter((d) => norm(d).includes(norm(st.typed)) && norm(d) !== norm(st.typed)).slice(0, 4) : [];
+      const { context, ask } = splitStem(st.question.stem);
       return `<div class="ecg-qhead"><b>ECG ${i + 1} <span>of ${a.count}</span></b>${dots(a)}<span class="ecg-time ${a.deadline - now() < 60000 ? "is-low" : ""}">⏱ <b data-until="${a.deadline}">${clock((a.deadline - now()) / 1000)}</b></span></div>
-        ${st.question.stem ? `<p class="ecg-stem">${esc(st.question.stem)}</p>` : ""}
+        ${context ? `<p class="ecg-stem">${esc(context)}</p>` : ""}
         <button type="button" class="ecg-fig" data-e="zoom" aria-label="Open the ECG full screen"><img src="${esc(st.question.image)}" alt="ECG ${i + 1}" draggable="false"><span>🔍 Tap to enlarge</span></button>
-        <form class="ecg-answer" data-e="answer"><label for="ecgAns">Your diagnosis</label>
-          <input id="ecgAns" autocomplete="off" autocapitalize="sentences" spellcheck="false" maxlength="200" enterkeyhint="send" value="${esc(st.typed)}" placeholder="Type your diagnosis">
-          <div class="ecg-sugg">${sugg.map((d) => `<button type="button" data-sugg="${esc(d)}">${esc(d)}</button>`).join("")}</div>
+        <form class="ecg-answer" data-e="answer"><label for="ecgAns" class="${ask ? "is-ask" : ""}">${esc(ask || "Your diagnosis")}</label>
+          <input id="ecgAns" autocomplete="off" autocapitalize="sentences" spellcheck="false" maxlength="200" enterkeyhint="send" value="${esc(st.typed)}" placeholder="Type your answer">
           <button type="submit" class="ecg-cta" ${st.typed.trim() && !st.busy ? "" : "disabled"}>${i + 1 === a.count ? "Submit the last ECG ✓" : "Submit & next ECG ➜"}</button></form>
         <p class="ecg-warn">⚠ Stay on this screen · no going back</p>${msg}
         ${st.zoom ? `<div class="ecg-zoom" data-e="zoomout"><div class="ecg-zoom-scroll"><img src="${esc(st.question.image)}" alt="ECG ${i + 1} enlarged" style="width:${st.zoom * 100}%" draggable="false"></div>
@@ -161,9 +177,7 @@ export function createEcgGuest({ api, host, onChange = () => {} }) {
   host.addEventListener("input", (e) => {
     if (e.target.id !== "ecgAns") return;
     st.typed = e.target.value;
-    // Repaint the suggestions and the button only.
-    const sugg = st.typed.length >= 2 ? DIAGNOSES.filter((d) => norm(d).includes(norm(st.typed)) && norm(d) !== norm(st.typed)).slice(0, 4) : [];
-    const box = host.querySelector(".ecg-sugg"); if (box) box.innerHTML = sugg.map((d) => `<button type="button" data-sugg="${esc(d)}">${esc(d)}</button>`).join("");
+    // Repaint the button only.
     const b = host.querySelector(".ecg-answer .ecg-cta"); if (b) b.disabled = !st.typed.trim() || st.busy;
   });
   host.addEventListener("submit", async (e) => {
@@ -177,7 +191,6 @@ export function createEcgGuest({ api, host, onChange = () => {} }) {
     }
     if (f === "answer" && st.question && st.typed.trim()) {
       const text = st.typed.trim(), i = st.question.i;
-      if (!await askConfirm(`“${text}”\n\nYou cannot change it or come back to this ECG.`, { title: `Submit ECG ${i + 1}?`, icon: "✓", ok: "Submit" })) return;
       if (!st.question || st.question.i !== i) return; // left the screen meanwhile
       const d = await send({ action: "ecg_answer", view: st.view, i, text });
       if (!d) return;
@@ -187,7 +200,6 @@ export function createEcgGuest({ api, host, onChange = () => {} }) {
   });
   host.addEventListener("click", async (e) => {
     const t = e.target.closest("button, .ecg-zoom"); if (!t) return;
-    if (t.dataset.sugg) { st.typed = t.dataset.sugg; paint(); document.getElementById("ecgAns")?.focus(); return; }
     const a = t.dataset.e;
     if (a === "next") { st.left = null; await next(); return; }
     if (a === "appeal") {

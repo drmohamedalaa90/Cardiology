@@ -3,7 +3,7 @@ import { supabaseClient } from "./supabase-client.js";
 import { askText, showNotice } from "./acl-dialog.js?v=20261218a";
 import { startLive } from "./acl-live-core.js?v=20261218a";
 import { createGameAdmin } from "./acl-live-game.js?v=20261218b";
-import { createEcgAdmin } from "./acl-live-ecg.js?v=20261218d";
+import { createEcgAdmin } from "./acl-live-ecg.js?v=20261218e";
 
 const API = "https://acl-neon-api.drmohamedalaa90.workers.dev";
 const PUBLIC_BASE = new URL("live.html", location.href).href.split("?")[0];
