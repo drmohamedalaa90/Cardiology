@@ -205,6 +205,9 @@ async function runEvent() {
       headerLinks: '<a class="hlp-head-link" href="live-admin.html">All events</a><button type="button" id="ccToggle" class="hlp-head-link cc-toggle"' + (CARDIOCOIN_AVAILABLE ? '' : ' disabled title="CardioCoin is not available now" style="opacity:.45;cursor:not-allowed"') + '>🏆 CardioCoin' + (CARDIOCOIN_AVAILABLE ? '' : ' · not available now') + '</button><button type="button" id="ecgOpen" class="hlp-head-link ecg-open">📈 ECG Demystified</button><button type="button" id="guestsOpen" class="hlp-head-link cc-toggle">👥 Participants</button>'
     });
     const ecgAdmin = createEcgAdmin({ api: eventApi, mediaToken: async () => (await tokens())[0] || "" });
+    // The ECG quiz belongs to the ECG Demystified course: its button shows only in events named with "ECG"
+    // (e.g. "ECG Demystified"), never in Cardio Rescue or other events.
+    if (!/\becg\b/i.test(eventInfo?.title || "")) document.getElementById("ecgOpen")?.remove();
     document.getElementById("ecgOpen")?.addEventListener("click", () => void ecgAdmin.open());
     document.getElementById("guestsOpen")?.addEventListener("click", () => void openGuests(eventParam));
     game.attach({ render: () => { live.render(); document.getElementById("ccToggle")?.classList.toggle("on", game.isOn()); }, presenter: live.isPresenter });
