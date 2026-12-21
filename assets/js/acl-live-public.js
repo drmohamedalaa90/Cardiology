@@ -1,7 +1,7 @@
 // Public live event page: guests join with their name (no ACL account, no login page).
-import { startLive } from "./acl-live-core.js?v=20261221d";
-import { createGameGuest } from "./acl-live-game.js?v=20261221d";
-import { createEcgGuest } from "./acl-live-ecg.js?v=20261221d";
+import { startLive } from "./acl-live-core.js?v=20261221e";
+import { createGameGuest } from "./acl-live-game.js?v=20261221e";
+import { createEcgGuest } from "./acl-live-ecg.js?v=20261221e";
 
 const API = "https://acl-neon-api.drmohamedalaa90.workers.dev";
 const main = document.getElementById("lpMain");
@@ -10,6 +10,8 @@ const params = new URLSearchParams(location.search);
 let code = (params.get("e") || params.get("code") || "").trim().toUpperCase();
 const tokenKey = () => "acl-live-guest:" + code;
 const banKey = () => "acl-live-banned:" + code;
+// One pass per event: opening another lecture's code of the same event needs no new name.
+const eventTokenKey = (eventId) => "acl-live-guest-ev:" + eventId;
 // The host banned this person: no more answering, and this browser cannot simply rejoin.
 function showBanned() {
   localStorage.removeItem(tokenKey());
@@ -68,7 +70,7 @@ function showJoin(event, message = "") {
     main.innerHTML = `<section class="lp-card"><span class="lp-kicker">ACL LIVE</span><h1>${esc(event.title)}</h1><p>This event is closed for new participants.</p></section>`;
     return;
   }
-  main.innerHTML = `<section class="lp-card"><span class="lp-kicker">ACL LIVE · ${esc(event.code)}</span><h1>${esc(event.title)}</h1><p>Write your name to join. It may appear on the screen with the fastest answers.</p>
+  main.innerHTML = `<section class="lp-card"><span class="lp-kicker">ACL LIVE · ${esc(event.code)}</span><h1>${esc(event.title)}${event.lecture ? " · Lecture " + event.lecture : ""}</h1><p>Write your name to join. It may appear on the screen with the fastest answers.</p>
     <form id="lpJoinForm" class="lp-form"><label for="lpName">Your name</label><input id="lpName" autocomplete="name" maxlength="40" value="${esc(localStorage.getItem("acl-live-name") || "")}" required>
     <button type="submit">Join</button><p class="lp-error" role="alert">${esc(message)}</p></form></section>`;
   const input = document.getElementById("lpName");
@@ -89,14 +91,15 @@ function showJoin(event, message = "") {
 }
 
 const waitingHtml = () => `<section class="lp-wait"><span class="lp-pulse" aria-hidden="true"></span><h2>You're in, ${esc(myName)}!</h2>
-  <p>Waiting for the next question on the screen…</p><small>${esc(eventInfo?.title || "")}</small>
+  <p>Waiting for the next question on the screen…</p><small>${esc(eventInfo?.title || "")}${eventInfo?.lecture ? " · Lecture " + eventInfo.lecture : ""}</small>
   <button type="button" class="lp-link" data-leave>Not ${esc(myName)}? Change name</button></section>`;
 
 async function start() {
   const state = await call("GET");
   if (!state.joined) { showJoin(state.event); return; }
   eventInfo = state.event; myName = state.name;
-  document.title = eventInfo.title + " · ACL Live";
+  localStorage.setItem(eventTokenKey(eventInfo.id), localStorage.getItem(tokenKey()) || "");
+  document.title = eventInfo.title + (eventInfo.lecture ? " · Lecture " + eventInfo.lecture : "") + " · ACL Live";
   main.innerHTML = `<nav id="lpTabs" class="lp-tabs" hidden aria-label="Choose what to answer">
       <button type="button" data-tab="lecture">🗳 Lectures<i class="lp-dot" hidden></i></button><button type="button" data-tab="ecg">📈 Quizzes<i class="lp-dot" hidden></i></button><button type="button" data-tab="game">🏆 CardioCoin<i class="lp-dot" hidden></i></button></nav>
     <div id="lpGame" class="lp-live" hidden></div><div id="lpSoon" class="lp-live" hidden><section class="lp-wait lp-soon"><span class="lp-soon-icon" aria-hidden="true">🏆</span><h2>CardioCoin is not available now</h2><p>When the host starts a CardioCoin episode it opens here.</p></section></div><div id="lpEcg" class="lp-live"></div><div id="lpLive" class="lp-live"></div>`;
@@ -142,9 +145,12 @@ async function start() {
   host.addEventListener("click", (e) => {
     if (!e.target.closest("[data-leave]")) return;
     localStorage.removeItem(tokenKey());
+    localStorage.removeItem(eventTokenKey(eventInfo.id));
     location.reload();
   });
+  // A lecture's own code: only that lecture's questions reach this phone.
   live = await startLive({ api, key: "event-" + eventInfo.id, mode: "page", memberHost: host, waitingHtml, sessionWord: "LECTURE", mediaToken: async () => "",
+    onlySession: eventInfo.lecture || null,
     onGame: (g, now) => game.onGame(g, now), memberOverride: () => view !== "lecture",
     // A new lecture question: show it, unless an ECG quiz attempt is running (then a dot on Lectures).
     onLectureQuestion: () => { if (ecg.inProgress() || ecg.inQuestion()) lectureNew = true; else view = "lecture"; syncTabs(); } });
@@ -159,7 +165,14 @@ async function boot() {
   if (!/^[A-Z2-9]{6}$/.test(code)) { showCodeForm(code ? "Check the code: 6 letters and numbers." : ""); return; }
   main.innerHTML = `<p class="lp-loading">Opening…</p>`;
   try {
-    const state = await call("GET");
+    let state = await call("GET");
+    // Joined this event before (another lecture's code)? Reuse that pass instead of asking the name again.
+    const saved = !state.joined && state.event?.id ? localStorage.getItem(eventTokenKey(state.event.id)) : "";
+    if (saved && saved !== localStorage.getItem(tokenKey())) {
+      localStorage.setItem(tokenKey(), saved);
+      try { state = await call("GET"); } catch (e) { if (e.code === "banned") return; state = { joined: false, event: state.event }; }
+      if (!state.joined) { localStorage.removeItem(tokenKey()); localStorage.removeItem(eventTokenKey(state.event.id)); }
+    }
     if (state.joined) await start();
     else showJoin(state.event);
   } catch (e) {

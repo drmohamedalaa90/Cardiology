@@ -119,7 +119,7 @@ export async function handleHallPoll({ request, url, sql, links, env, origin, re
 
 // Everything after "who is calling": shared by course halls and public live events.
 // moduleId is the channel (course id or "event-<uuid>"); userId is a profile id or a guest id.
-export async function livePollCore({ request, url, sql, env, origin, reply, body, moduleId, admin, userId, sessions, extra = {} }) {
+export async function livePollCore({ request, url, sql, env, origin, reply, body, moduleId, admin, userId, sessions, extra = {}, onlySession = null }) {
   const adminOnly = () => reply({ error: "admin_required", message: "Only the admin can do this." }, 403, origin);
   const pollOfCourse = async (id) => {
     if (!UUID_RE.test(String(id || ""))) return null;
@@ -160,7 +160,9 @@ export async function livePollCore({ request, url, sql, env, origin, reply, body
         ORDER BY p.session_number, p.display_order, p.created_at`;
       return reply({ sessions: sessionList, polls, ...extra }, 200, origin);
     }
-    const poll = await currentPoll(sql, moduleId);
+    let poll = await currentPoll(sql, moduleId);
+    // A phone that joined with a lecture's code only sees that lecture's questions.
+    if (onlySession && poll && poll.session_number !== onlySession) poll = null;
     let me = null;
     if (poll && !admin) {
       const [r] = await sql`SELECT selected, response_ms FROM public.hall_poll_responses WHERE poll_id = ${poll.id} AND user_id = ${userId}`;
@@ -180,7 +182,7 @@ export async function livePollCore({ request, url, sql, env, origin, reply, body
   if (action === "answer") {
     if (admin) return reply({ error: "admins_do_not_answer", message: "Admins run the question; participants answer it." }, 400, origin);
     const poll = await pollOfCourse(body.poll_id);
-    if (!poll || !poll.is_current) return reply({ error: "question_not_live", message: "This question is no longer on screen." }, 409, origin);
+    if (!poll || !poll.is_current || (onlySession && poll.session_number !== onlySession)) return reply({ error: "question_not_live", message: "This question is no longer on screen." }, 409, origin);
     if (poll.status !== "open") return reply({ error: "answers_closed", message: "Answers are closed for this question." }, 409, origin);
     // One second of grace for answers sent as the countdown reaches zero.
     if (poll.closes_at && new Date(poll.closes_at).getTime() + 1000 < Date.now()) return reply({ error: "answers_closed", message: "Time is up for this question." }, 409, origin);
@@ -397,12 +399,30 @@ const eventSessions = () => Array.from({ length: 20 }, (_, i) => ({ session_numb
 // Which tab participants' phones open on: lecture (Lectures), ecg (Quizzes), game (CardioCoin).
 const EVENT_VIEWS = ["lecture", "ecg", "game"];
 const eventView = (v) => (EVENT_VIEWS.includes(v) ? v : "ecg");
-const publicEvent = (e) => e && { id: e.id, code: e.code, title: e.title, is_open: e.is_open, default_view: eventView(e.default_view) };
+const publicEvent = (e) => e && { id: e.id, code: e.code, title: e.title, is_open: e.is_open, default_view: eventView(e.default_view), lecture: e.lecture || null };
+
+// Each lecture has its own join code (created the first time the host opens the lecture).
+async function lectureCode(sql, eventId, session) {
+  const [have] = await sql`SELECT code FROM public.live_event_lectures WHERE event_id = ${eventId} AND session_number = ${session}`;
+  if (have) return have.code;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const bytes = crypto.getRandomValues(new Uint8Array(6));
+    const code = Array.from(bytes, (b) => CODE_CHARS[b % CODE_CHARS.length]).join("");
+    const [clash] = await sql`SELECT 1 FROM public.live_events WHERE code = ${code}`;
+    if (clash) continue;
+    const rows = await sql`INSERT INTO public.live_event_lectures (event_id, session_number, code) VALUES (${eventId}, ${session}, ${code})
+      ON CONFLICT DO NOTHING RETURNING code`;
+    if (rows.length) return rows[0].code;
+    const [now] = await sql`SELECT code FROM public.live_event_lectures WHERE event_id = ${eventId} AND session_number = ${session}`;
+    if (now) return now.code; // created at the same moment by another host screen
+  }
+  return null;
+}
 
 // A guest checks in to the lecture the host has on (live_events.current_session) whenever their
 // phone joins, opens, wakes up or answers. Quietly skipped before the check-in SQL is run.
 async function checkIn(sql, event, guestId) {
-  const session = Number(event.current_session);
+  const session = Number(event.lecture || event.current_session);
   if (!Number.isInteger(session) || session < 1 || session > 50) return;
   try {
     await sql`INSERT INTO public.live_event_checkins (event_id, session_number, guest_id) VALUES (${event.id}, ${session}, ${guestId}) ON CONFLICT DO NOTHING`;
@@ -431,7 +451,14 @@ export async function handleEventPublic({ request, url, sql, env, origin, reply 
   }
   const code = String((request.method === "GET" ? url.searchParams.get("code") : body.code) || "").trim().toUpperCase();
   if (!CODE_RE.test(code)) return reply({ error: "invalid_code", message: "Check the event code." }, 400, origin);
-  const [event] = await sql`SELECT e.id::text AS id, e.code, e.title, e.is_open, to_jsonb(e) ->> 'default_view' AS default_view, to_jsonb(e) ->> 'current_session' AS current_session FROM public.live_events e WHERE e.code = ${code}`;
+  let [event] = await sql`SELECT e.id::text AS id, e.code, e.title, e.is_open, to_jsonb(e) ->> 'default_view' AS default_view, to_jsonb(e) ->> 'current_session' AS current_session FROM public.live_events e WHERE e.code = ${code}`;
+  if (!event) {
+    // A lecture's own code: the same event, limited to that lecture.
+    try {
+      [event] = await sql`SELECT e.id::text AS id, l.code, e.title, e.is_open, to_jsonb(e) ->> 'default_view' AS default_view, l.session_number AS lecture
+        FROM public.live_event_lectures l JOIN public.live_events e ON e.id = l.event_id WHERE l.code = ${code}`;
+    } catch {}
+  }
   if (!event) return reply({ error: "event_not_found", message: "No live event has this code." }, 404, origin);
   if (body.action === "join") {
     if (!event.is_open) return reply({ error: "event_closed", message: "This event is closed." }, 403, origin);
@@ -458,7 +485,7 @@ export async function handleEventPublic({ request, url, sql, env, origin, reply 
   if (request.method === "POST" && !["answer", "ticket"].includes(body.action)) return reply({ error: "unsupported_action" }, 400, origin);
   if (request.method === "GET" || body.action === "answer") await checkIn(sql, event, guest.id);
   return livePollCore({ request, url, sql, env, origin, reply, body, moduleId: "event-" + event.id, admin: false, userId: guest.id,
-    sessions: async () => eventSessions(), extra: { event: publicEvent(event), joined: true, name: guest.name } });
+    sessions: async () => eventSessions(), extra: { event: publicEvent(event), joined: true, name: guest.name }, onlySession: event.lecture || null });
 }
 
 // /learning/live-event — the ACL admin creates events and runs their questions.
@@ -522,7 +549,9 @@ export async function handleEventAdmin({ request, url, sql, env, origin, reply, 
     if (!Number.isInteger(session) || session < 1 || session > 50) return reply({ error: "invalid_session" }, 400, origin);
     try { await sql`UPDATE public.live_events SET current_session = ${session} WHERE id = ${event.id}`; }
     catch { return reply({ error: "checkins_not_ready", message: "Run sql/2026-12-21-live-lecture-checkins.sql on Neon first." }, 503, origin); }
-    return reply({ ok: true, current_session: session }, 200, origin);
+    let code = null;
+    try { code = await lectureCode(sql, event.id, session); } catch {}
+    return reply({ ok: true, current_session: session, lecture_code: code }, 200, origin);
   }
   // Who checked in to one lecture (newest first), for that lecture's joining screen.
   if (request.method === "GET" && url.searchParams.get("checkins")) {

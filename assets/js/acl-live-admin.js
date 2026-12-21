@@ -1,9 +1,9 @@
 // Admin page for public live events: create an event, share its link/QR, run its questions.
 import { supabaseClient } from "./supabase-client.js";
-import { askText, askConfirm, showNotice } from "./acl-dialog.js?v=20261221d";
-import { startLive } from "./acl-live-core.js?v=20261221d";
-import { createGameAdmin } from "./acl-live-game.js?v=20261221d";
-import { createEcgAdmin } from "./acl-live-ecg.js?v=20261221d";
+import { askText, askConfirm, showNotice } from "./acl-dialog.js?v=20261221e";
+import { startLive } from "./acl-live-core.js?v=20261221e";
+import { createGameAdmin } from "./acl-live-game.js?v=20261221e";
+import { createEcgAdmin } from "./acl-live-ecg.js?v=20261221e";
 
 const API = "https://acl-neon-api.drmohamedalaa90.workers.dev";
 const PUBLIC_BASE = new URL("live.html", location.href).href.split("?")[0];
@@ -212,7 +212,8 @@ async function loadNames() {
 function idleHtml(presenter, lecture = {}) {
   if (!eventInfo) return "";
   lobbyAt = Date.now();
-  const link = joinLink(eventInfo.code);
+  const code = codeFor(lecture.session);
+  const link = joinLink(code);
   const polls = lecture.polls || [];
   const count = (d) => polls.filter((q) => q.difficulty === d).length;
   const levels = [["easy", "🟢 Easy"], ["medium", "🟠 Medium"], ["hard", "🔴 Hard"]].filter(([d]) => count(d)).map(([d, l]) => `<span>${l} · ${count(d)}</span>`).join("");
@@ -227,7 +228,7 @@ function idleHtml(presenter, lecture = {}) {
       <p class="lp-hype" id="lpHype" aria-live="polite">${hypeNow()}</p></div>
     <div class="lp-lobby-join"><div class="lp-qr">${qrSvg(link)}</div>
       <div class="lp-join-text"><span>SCAN OR OPEN</span><strong class="lp-join-url">${esc(link.replace(/^https?:\/\//, ""))}</strong>
-      <span>CODE</span><b class="lp-code">${esc(eventInfo.code)}</b>
+      <span>${lectureCodes[lecture.session] ? "CODE FOR THIS LECTURE" : "CODE"}</span><b class="lp-code">${esc(code)}</b>
       <p class="lp-joined"><b>${total}</b> checked in</p></div></div>
     <div class="lp-lobby-info">
       <section class="lp-rules"><h3>📋 How it works</h3><ol>${RULES.map((r) => `<li>${r}</li>`).join("")}</ol></section>
@@ -245,19 +246,23 @@ function idleHtml(presenter, lecture = {}) {
 
 // Small QR + code beside every live question, so late arrivals can still join.
 let joinCache = { code: "", svg: "" };
-function joinHtml() {
+function joinHtml(presenter, session) {
   if (!eventInfo || !eventInfo.is_open) return "";
-  const link = joinLink(eventInfo.code);
-  if (joinCache.code !== eventInfo.code) joinCache = { code: eventInfo.code, svg: qrSvg(link) };
-  return `<div class="lp-join-mini"><div class="lp-join-mini-qr">${joinCache.svg}</div><div class="lp-join-mini-text"><span>📱 SCAN TO JOIN</span><b>${esc(eventInfo.code)}</b><small>${esc(link.replace(/^https?:\/\//, ""))}</small></div></div>`;
+  const code = codeFor(session);
+  const link = joinLink(code);
+  if (joinCache.code !== code) joinCache = { code, svg: qrSvg(link) };
+  return `<div class="lp-join-mini"><div class="lp-join-mini-qr">${joinCache.svg}</div><div class="lp-join-mini-text"><span>📱 SCAN TO JOIN</span><b>${esc(code)}</b><small>${esc(link.replace(/^https?:\/\//, ""))}</small></div></div>`;
 }
 
 // The host's selected lecture is the one phones check in to; its joining screen lists them.
+// Each lecture has its own join code + QR (made by the server the first time the lecture is opened).
 let liveRef = null;
+const lectureCodes = {};
+const codeFor = (session) => lectureCodes[session] || eventInfo?.code || "";
 async function selectLecture(n) {
   if (n === namesSession) return;
   namesSession = n; names = []; namesSeen = new Set(); namesFresh = new Set();
-  try { await eventApi("POST", { action: "set_session", session_number: n }); } catch {}
+  try { const r = await eventApi("POST", { action: "set_session", session_number: n }); if (r.lecture_code) lectureCodes[n] = r.lecture_code; } catch {}
   if (await loadNames() || liveRef) liveRef?.render();
 }
 

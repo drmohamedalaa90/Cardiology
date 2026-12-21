@@ -4,7 +4,7 @@
 // count, then reveal results, the correct answer and the responder lists.
 // Participants: the question appears on their screen; they answer once.
 // Updates arrive over one WebSocket per page; if it drops, the page polls slowly until it reconnects.
-import { askConfirm } from "./acl-dialog.js?v=20261221d";
+import { askConfirm } from "./acl-dialog.js?v=20261221e";
 const LETTERS = "ABCDEF";
 const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -73,6 +73,8 @@ async function refresh() {
 const mineKey = (id) => `acl-live-answer:${cfg.key}:${id}`;
 // me: the member's own answer when the server sent it (GET), undefined when unknown (socket push).
 async function onLiveState(poll, me) {
+  // A phone opened with a lecture's own code ignores questions of other lectures.
+  if (poll && cfg.onlySession && poll.session_number !== cfg.onlySession) { poll = null; me = null; }
   const prev = st.poll;
   st.poll = poll || null;
   if (poll?.now) st.clockOffset = poll.now - Date.now();
@@ -254,7 +256,7 @@ function renderConsole() {
     const timerButtons = p.status !== "open" ? "" : running
       ? btn('data-timer-op="add" class="ghost"', "+15", "Add 15 seconds") + btn('data-timer-op="stop" class="ghost"', "⏲", "Stop timer")
       : btn('data-timer-op="start" class="ghost"', "⏱", `Start ${p.time_limit || 30} s timer`);
-    live.innerHTML = `${privateNote}<div class="hlp-live-head"><span class="hlp-kicker">${p.status === "open" ? '<i class="hlp-dot"></i> ANSWERS OPEN' : "ANSWERS CLOSED"} · ${cfg.sessionWord} ${p.session_number}${diffTag(p)}</span>${cfg.joinHtml ? cfg.joinHtml(st.presenter) : ""}${timerHtml(p)}<div class="hlp-count" aria-live="polite"><strong>${p.responders}</strong><span>responded</span></div></div>
+    live.innerHTML = `${privateNote}<div class="hlp-live-head"><span class="hlp-kicker">${p.status === "open" ? '<i class="hlp-dot"></i> ANSWERS OPEN' : "ANSWERS CLOSED"} · ${cfg.sessionWord} ${p.session_number}${diffTag(p)}</span>${cfg.joinHtml ? cfg.joinHtml(st.presenter, p.session_number) : ""}${timerHtml(p)}<div class="hlp-count" aria-live="polite"><strong>${p.responders}</strong><span>responded</span></div></div>
       <h2 class="hlp-question">${esc(p.question)}</h2>${image(p)}${hostNotes(p)}<div class="hlp-live-body">${bars(p, { showKeyHint: !st.presenter })}${listHtml}</div>
       <div class="hlp-controls">
         ${p.status === "open" ? btn('data-op="close"', "⏸", "Stop answers") : btn('data-op="open" class="ghost"', "▶", "Reopen answers")}
