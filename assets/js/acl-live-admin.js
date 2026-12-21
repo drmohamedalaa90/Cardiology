@@ -1,9 +1,9 @@
 // Admin page for public live events: create an event, share its link/QR, run its questions.
 import { supabaseClient } from "./supabase-client.js";
-import { askText, askConfirm, showNotice } from "./acl-dialog.js?v=20261218a";
-import { startLive } from "./acl-live-core.js?v=20261218a";
-import { createGameAdmin } from "./acl-live-game.js?v=20261218b";
-import { createEcgAdmin } from "./acl-live-ecg.js?v=20261218g";
+import { askText, askConfirm, showNotice } from "./acl-dialog.js?v=20261221b";
+import { startLive } from "./acl-live-core.js?v=20261221b";
+import { createGameAdmin } from "./acl-live-game.js?v=20261221b";
+import { createEcgAdmin } from "./acl-live-ecg.js?v=20261221b";
 
 const API = "https://acl-neon-api.drmohamedalaa90.workers.dev";
 const PUBLIC_BASE = new URL("live.html", location.href).href.split("?")[0];
@@ -207,7 +207,8 @@ async function runEvent() {
     const ecgAdmin = createEcgAdmin({ api: eventApi, mediaToken: async () => (await tokens())[0] || "" });
     // The ECG quiz belongs to the ECG Demystified course: its button shows only in events named with "ECG"
     // (e.g. "ECG Demystified"), never in Cardio Rescue or other events.
-    if (!/\becg\b/i.test(eventInfo?.title || "")) document.getElementById("ecgOpen")?.remove();
+    const isEcgEvent = /\becg\b/i.test(eventInfo?.title || "");
+    if (!isEcgEvent) document.getElementById("ecgOpen")?.remove();
     document.getElementById("ecgOpen")?.addEventListener("click", () => void ecgAdmin.open());
     document.getElementById("guestsOpen")?.addEventListener("click", () => void openGuests(eventParam));
     game.attach({ render: () => { live.render(); document.getElementById("ccToggle")?.classList.toggle("on", game.isOn()); }, presenter: live.isPresenter });
@@ -215,8 +216,8 @@ async function runEvent() {
     document.getElementById("ccToggle")?.classList.toggle("on", game.isOn());
     live.setTitle("🗳 " + (eventInfo?.title || "Live event"));
     live.openConsole();
-    // ECG Demystified is the default view of an event.
-    void ecgAdmin.open();
+    // ECG Demystified is the default view of its own event only (not Cardio Rescue or others).
+    if (isEcgEvent) void ecgAdmin.open();
     // Keep the joined count fresh on the waiting screen.
     setInterval(() => { if (document.visibilityState === "visible") void live.refresh(); }, 8000);
   } catch (e) { showProblem(e); }

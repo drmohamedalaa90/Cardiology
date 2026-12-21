@@ -238,3 +238,21 @@ body.hlp-lock{overflow:hidden}
 .hlp-console.is-presenter .hlp-kicker{color:#ffcf5a}
 @media(min-width:1000px){.hlp-console.is-presenter .hlp-live-body:not(:has(.hlp-list)) .hlp-choices:not(:has(li:nth-child(5))){grid-template-columns:1fr 1fr;column-gap:28px}}
 @media (prefers-reduced-motion:reduce){.hlp-choice.is-correct,.hlp-console.is-presenter .hlp-choice.is-correct{animation:none}}
+
+/* Difficulty, hint and explanation of a live question */
+.hlp-diff{letter-spacing:.04em;font-weight:900}
+.hlp-hint{margin:10px 0 4px;border:1.5px dashed #d9bd6c;border-radius:12px;background:#fffaf0}
+.hlp-hint summary{cursor:pointer;padding:8px 12px;font-weight:850;color:#7a5408;list-style:none}
+.hlp-hint summary::-webkit-details-marker{display:none}
+.hlp-hint[open] summary{border-bottom:1px dashed #e8d6a4}
+.hlp-hint p{margin:0;padding:8px 12px 10px;color:#4c350b;line-height:1.4}
+.hlp-explain{margin:12px 0 0;padding:12px 14px;border-radius:14px;background:#eef6ff;border-left:4px solid #2f6fd1;color:#173257;line-height:1.45}
+.hlp-explain b{display:block;margin-bottom:4px;font-size:.78rem;letter-spacing:.1em;text-transform:uppercase;color:#2f6fd1}
+.hlp-explain p{margin:0}
+.hlp-host-note{margin:8px 0 0;padding:8px 12px;border-radius:10px;background:#f6efdc;color:#4c350b;font-size:.9rem;line-height:1.4}
+.hlp-console.is-presenter .hlp-explain{font-size:1.15rem}
+.hlp-extra{display:grid;gap:8px;margin:10px 0}
+.hlp-extra label{display:grid;gap:4px;font-weight:800}
+.hlp-extra small{font-weight:600;color:#7a6a45}
+.hlp-extra input,.hlp-extra textarea,.hlp-extra select{font:inherit;padding:8px 10px;border-radius:10px;border:1.5px solid #e2cf9a;background:#fff;box-sizing:border-box;width:100%}
+.hlp-extra select{width:auto}

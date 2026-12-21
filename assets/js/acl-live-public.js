@@ -1,7 +1,7 @@
 // Public live event page: guests join with their name (no ACL account, no login page).
-import { startLive } from "./acl-live-core.js?v=20261218a";
-import { createGameGuest } from "./acl-live-game.js?v=20261218a";
-import { createEcgGuest } from "./acl-live-ecg.js?v=20261218g";
+import { startLive } from "./acl-live-core.js?v=20261221b";
+import { createGameGuest } from "./acl-live-game.js?v=20261221b";
+import { createEcgGuest } from "./acl-live-ecg.js?v=20261221b";
 
 const API = "https://acl-neon-api.drmohamedalaa90.workers.dev";
 const main = document.getElementById("lpMain");
@@ -107,7 +107,11 @@ async function start() {
   // The phone opens on the event's default tab, chosen by the host (Quizzes unless changed).
   // The game still opens by itself for the hot seat or a friend call; a new lecture question opens Lectures.
   const tabs = document.getElementById("lpTabs"), soon = document.getElementById("lpSoon");
+  // The ECG quiz (Quizzes tab) belongs to the ECG Demystified course: only events named with "ECG" have it.
+  const ecgEvent = /\becg\b/i.test(eventInfo.title || "");
+  if (!ecgEvent) { tabs.querySelector('[data-tab="ecg"]').remove(); tabs.classList.add("is-two"); }
   let view = ["lecture", "ecg", "game"].includes(eventInfo.default_view) ? eventInfo.default_view : "ecg";
+  if (!ecgEvent && view === "ecg") view = "lecture";
   let seenQ = "", live = null, ecgResumed = false, lectureNew = false;
   const syncTabs = () => {
     const on = game.memberOverride(), busy = ecg.inQuestion();
@@ -126,7 +130,7 @@ async function start() {
     if (view === "game") seenQ = q;
     tabs.querySelector('[data-tab="lecture"] .lp-dot').hidden = !(view !== "lecture" && lectureNew);
     tabs.querySelector('[data-tab="game"] .lp-dot').hidden = !(view !== "game" && q && q !== seenQ);
-    tabs.querySelector('[data-tab="ecg"] .lp-dot').hidden = !(view !== "ecg" && ecg.pending());
+    if (ecgEvent) tabs.querySelector('[data-tab="ecg"] .lp-dot').hidden = !(view !== "ecg" && ecg.pending());
   };
   tabs.addEventListener("click", (e) => {
     const b = e.target.closest("[data-tab]"); if (!b) return;

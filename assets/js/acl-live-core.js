@@ -4,7 +4,7 @@
 // count, then reveal results, the correct answer and the responder lists.
 // Participants: the question appears on their screen; they answer once.
 // Updates arrive over one WebSocket per page; if it drops, the page polls slowly until it reconnects.
-import { askConfirm } from "./acl-dialog.js?v=20261218a";
+import { askConfirm } from "./acl-dialog.js?v=20261221b";
 const LETTERS = "ABCDEF";
 const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -159,6 +159,19 @@ function tickTimers() {
   else render();
 }
 setInterval(tickTimers, 250);
+const DIFF = { easy: "🟢 Easy", medium: "🟠 Medium", hard: "🔴 Hard" };
+const diffTag = (p) => (p.difficulty && DIFF[p.difficulty] ? ` · <span class="hlp-diff is-${p.difficulty}">${DIFF[p.difficulty]}</span>` : "");
+// The hint is folded away: a member opens it only if they want it.
+const hintHtml = (p) => (p.hint ? `<details class="hlp-hint"><summary>💡 Hint</summary><p>${esc(p.hint)}</p></details>` : "");
+const explainHtml = (text) => (text ? `<div class="hlp-explain"><b>Explanation</b><p>${esc(text)}</p></div>` : "");
+// Control view only: the host sees the hint and explanation of the question on screen (from the bank).
+// On the projector the explanation waits until the answer is revealed.
+function hostNotes(p) {
+  const q = st.bank?.polls?.find((x) => x.id === p.id) || p;
+  const explanation = st.presenter ? (p.reveal === "answer" ? q.explanation : null) : q.explanation;
+  if (st.presenter) return explainHtml(explanation);
+  return (q.hint ? `<p class="hlp-host-note">💡 <b>Hint:</b> ${esc(q.hint)}</p>` : "") + (explanation ? `<p class="hlp-host-note">📖 <b>Explanation${p.reveal === "answer" ? "" : " (members see it when you reveal the answer)"}:</b> ${esc(explanation)}</p>` : "");
+}
 const image = (p) => (p.image_url ? `<img class="hlp-image" src="${esc(p.image_url)}" alt="Question image" loading="lazy">` : "");
 
 /* ---------- member screen ---------- */
@@ -185,7 +198,7 @@ function renderMember() {
   const mine = st.me ? Number(st.me.selected) : null;
   let body;
   if (p.status === "open" && mine === null && !timeUp(p)) {
-    body = timerHtml(p) + `<div class="hlp-pick" role="radiogroup" aria-label="Choices">${p.options.map((o, i) => `<button type="button" role="radio" aria-checked="${st.picked === i}" class="hlp-pick-btn ${st.picked === i ? "is-picked" : ""}" data-pick="${i}"><b>${LETTERS[i]}</b><span>${esc(o)}</span></button>`).join("")}</div>
+    body = timerHtml(p) + hintHtml(p) + `<div class="hlp-pick" role="radiogroup" aria-label="Choices">${p.options.map((o, i) => `<button type="button" role="radio" aria-checked="${st.picked === i}" class="hlp-pick-btn ${st.picked === i ? "is-picked" : ""}" data-pick="${i}"><b>${LETTERS[i]}</b><span>${esc(o)}</span></button>`).join("")}</div>
       <button id="hlpSubmit" class="hlp-submit" type="button" ${st.picked === null || st.busy ? "disabled" : ""}>${st.busy ? "Sending…" : "Send my answer"}</button><p id="hlpMemberStatus" class="hlp-status" role="status"></p>`;
   } else {
     let note = "";
@@ -197,10 +210,10 @@ function renderMember() {
     } else if (mine !== null) note = `<p class="hlp-result">✓ Answer received${st.me.response_ms != null ? " in " + seconds(st.me.response_ms) : ""}. ${p.reveal === "none" ? "Watch the screen for the results." : ""}</p>`;
     else if (p.status !== "open" || timeUp(p)) note = `<p class="hlp-result">${timeUp(p) ? "⏱ Time's up. " : ""}Answers are closed for this question.</p>`;
     if (p.status === "open" && mine !== null) note = timerHtml(p) + note;
-    body = (p.reveal !== "none" || mine !== null ? bars(p, { mine }) : "") + note;
+    body = (p.reveal !== "none" || mine !== null ? bars(p, { mine }) : "") + note + (p.reveal === "answer" ? explainHtml(p.explanation) : "");
   }
   box.querySelector(".hlp-member-card").innerHTML = `${page ? "" : '<button class="hlp-x" type="button" data-member-close aria-label="Minimise the question">×</button>'}
-    <span class="hlp-kicker">${p.status === "open" ? '<i class="hlp-dot"></i> LIVE QUESTION' : "QUESTION"} · ${cfg.sessionWord} ${p.session_number}</span>
+    <span class="hlp-kicker">${p.status === "open" ? '<i class="hlp-dot"></i> LIVE QUESTION' : "QUESTION"} · ${cfg.sessionWord} ${p.session_number}${diffTag(p)}</span>
     <h2 id="hlpMemberTitle">${esc(p.question)}</h2>${image(p)}${body}`;
 }
 
@@ -235,8 +248,8 @@ function renderConsole() {
     const timerButtons = p.status !== "open" ? "" : running
       ? btn('data-timer-op="add" class="ghost"', "+15", "Add 15 seconds") + btn('data-timer-op="stop" class="ghost"', "⏲", "Stop timer")
       : btn('data-timer-op="start" class="ghost"', "⏱", `Start ${p.time_limit || 30} s timer`);
-    live.innerHTML = `${privateNote}<div class="hlp-live-head"><span class="hlp-kicker">${p.status === "open" ? '<i class="hlp-dot"></i> ANSWERS OPEN' : "ANSWERS CLOSED"} · ${cfg.sessionWord} ${p.session_number}</span>${cfg.joinHtml ? cfg.joinHtml(st.presenter) : ""}${timerHtml(p)}<div class="hlp-count" aria-live="polite"><strong>${p.responders}</strong><span>responded</span></div></div>
-      <h2 class="hlp-question">${esc(p.question)}</h2>${image(p)}<div class="hlp-live-body">${bars(p, { showKeyHint: !st.presenter })}${listHtml}</div>
+    live.innerHTML = `${privateNote}<div class="hlp-live-head"><span class="hlp-kicker">${p.status === "open" ? '<i class="hlp-dot"></i> ANSWERS OPEN' : "ANSWERS CLOSED"} · ${cfg.sessionWord} ${p.session_number}${diffTag(p)}</span>${cfg.joinHtml ? cfg.joinHtml(st.presenter) : ""}${timerHtml(p)}<div class="hlp-count" aria-live="polite"><strong>${p.responders}</strong><span>responded</span></div></div>
+      <h2 class="hlp-question">${esc(p.question)}</h2>${image(p)}${hostNotes(p)}<div class="hlp-live-body">${bars(p, { showKeyHint: !st.presenter })}${listHtml}</div>
       <div class="hlp-controls">
         ${p.status === "open" ? btn('data-op="close"', "⏸", "Stop answers") : btn('data-op="open" class="ghost"', "▶", "Reopen answers")}
         ${btn(`data-op="results" class="${p.reveal !== "none" ? "on" : ""}"`, "📊", "Show results %")}
@@ -297,7 +310,7 @@ function renderBank() {
   const listHtml = `${polls.length ? polls.map((q, i) => {
     const used = q.responders > 0, pct = q.correct.length && q.responders ? Math.round((q.correct_count * 100) / q.responders) : null;
     const chip = q.is_current ? '<span class="chip live">On screen</span>' : used ? `<span class="chip">${q.responders} answered${pct !== null ? " · " + pct + "% correct" : ""}</span>` : '<span class="chip ready">Ready</span>';
-    return `<article class="hlp-q ${q.is_current ? "is-current" : ""}"><div><small>Q${i + 1} · ${q.options.length} choices${q.correct.length ? " · key " + LETTERS[q.correct[0]] : " · opinion"}${q.image_url ? " · 🖼" : ""}${q.time_limit_s ? " · ⏱ " + clock(q.time_limit_s * 1000) + (q.time_limit_s < 60 ? " s" : "") : ""}</small><strong>${esc(q.question)}</strong>${chip}</div>
+    return `<article class="hlp-q ${q.is_current ? "is-current" : ""}"><div><small>Q${i + 1} · ${q.options.length} choices${q.correct.length ? " · key " + LETTERS[q.correct[0]] : " · opinion"}${q.image_url ? " · 🖼" : ""}${q.difficulty ? " · " + DIFF[q.difficulty] : ""}${q.hint ? " · 💡" : ""}${q.explanation ? " · 📖" : ""}${q.time_limit_s ? " · ⏱ " + clock(q.time_limit_s * 1000) + (q.time_limit_s < 60 ? " s" : "") : ""}</small><strong>${esc(q.question)}</strong>${chip}</div>
       <div class="hlp-q-actions">${q.is_current ? "" : `<button data-send="${q.id}" class="primary">${used ? "Send again" : "Send ▶"}</button>`}${used && !q.is_current ? `<button data-show="${q.id}">Show result</button>` : ""}<button data-edit="${q.id}">Edit</button>${used || q.is_current ? "" : `<button data-delete="${q.id}" class="danger">Delete</button>`}</div></article>`;
   }).join("") : `<p class="hlp-status">No questions prepared for this ${word.toLowerCase()} yet.</p>`}`;
   // While a question is being written, live updates refresh only the list, never the half-typed form.
@@ -318,6 +331,9 @@ function editorHtml(q) {
     <fieldset><legend>Choices · tick the correct one</legend><div id="hlpOpts">${options.map((o, i) => optionRow(o, i, key === i)).join("")}</div>
       <button type="button" id="hlpAddOpt" class="ghost" ${options.length >= 6 ? "hidden" : ""}>+ Add choice</button>
       <label class="hlp-noKey"><input type="radio" name="hlpKey" value="-1" ${key < 0 ? "checked" : ""}> No correct answer (opinion question)</label></fieldset>
+    <div class="hlp-extra"><label>Difficulty <select id="hlpDiff"><option value="">Not set</option>${Object.entries(DIFF).map(([k, v]) => `<option value="${k}" ${q.difficulty === k ? "selected" : ""}>${v}</option>`).join("")}</select></label>
+      <label>💡 Hint <small>(members can open it while answering)</small><input id="hlpHint" type="text" maxlength="300" value="${esc(q.hint || "")}" placeholder="Optional"></label>
+      <label>📖 Explanation <small>(shown when you reveal the answer)</small><textarea id="hlpExplain" rows="3" maxlength="2000" placeholder="Optional">${esc(q.explanation || "")}</textarea></label></div>
     <div class="hlp-form-actions"><button type="submit" class="primary" data-and-send="1">Save &amp; send now ▶</button><button type="submit">Save</button><button type="button" id="hlpCancel" class="ghost">Cancel</button></div>
     <p id="hlpFormStatus" class="hlp-status" role="status"></p></form>`;
 }
@@ -384,7 +400,8 @@ function collectForm() {
   rows.forEach((row, i) => { const v = row.querySelector('input[type="text"]').value.trim(); if (v) { map[i] = options.length; options.push(v); } });
   const keyRaw = Number(document.querySelector('input[name="hlpKey"]:checked')?.value ?? -1);
   const time = Math.round(Number($("hlpTime")?.value || 0));
-  return { question: $("hlpQ").value.trim(), time_limit: time > 0 ? time : 0, options, correct: keyRaw >= 0 && map[keyRaw] !== undefined ? [map[keyRaw]] : [], keyLost: keyRaw >= 0 && map[keyRaw] === undefined };
+  return { question: $("hlpQ").value.trim(), time_limit: time > 0 ? time : 0, options,
+    difficulty: $("hlpDiff")?.value || "", hint: ($("hlpHint")?.value || "").trim(), explanation: ($("hlpExplain")?.value || "").trim(), correct: keyRaw >= 0 && map[keyRaw] !== undefined ? [map[keyRaw]] : [], keyLost: keyRaw >= 0 && map[keyRaw] === undefined };
 }
 function renumberOptions() {
   document.querySelectorAll("#hlpOpts .hlp-opt").forEach((row, i) => {
@@ -541,7 +558,7 @@ function bindEvents() {
     status.textContent = "Saving…";
     [...e.target.querySelectorAll("button")].forEach((b) => (b.disabled = true));
     try {
-      const r = await api("POST", { action: "save", id: st.editing.id || undefined, session_number: st.editing.id ? st.editing.session_number : st.session, question: f.question, options: f.options, correct: f.correct, image_url: st.editing.image_url || null, time_limit: f.time_limit });
+      const r = await api("POST", { action: "save", id: st.editing.id || undefined, session_number: st.editing.id ? st.editing.session_number : st.session, question: f.question, options: f.options, correct: f.correct, image_url: st.editing.image_url || null, time_limit: f.time_limit, difficulty: f.difficulty, hint: f.hint, explanation: f.explanation });
       if (andSend) await api("POST", { action: "send", id: r.id, reopen: true });
       st.editing = null;
       await loadBank();
@@ -558,7 +575,7 @@ function bindEvents() {
   }, true);
 }
 function collectFormSafe() {
-  try { const f = collectForm(); return { question: f.question, time_limit_s: f.time_limit || null, options: [...document.querySelectorAll("#hlpOpts input[type=text]")].map((x) => x.value), correct: f.correct }; } catch { return {}; }
+  try { const f = collectForm(); return { question: f.question, time_limit_s: f.time_limit || null, options: [...document.querySelectorAll("#hlpOpts input[type=text]")].map((x) => x.value), correct: f.correct, difficulty: f.difficulty, hint: f.hint, explanation: f.explanation }; } catch { return {}; }
 }
 function openConsole() { st.consoleOpen = true; render(); void loadBank(); }
 function closeConsole() { st.consoleOpen = false; if (document.fullscreenElement) document.exitFullscreen?.(); render(); cfg.onConsoleClose?.(); }

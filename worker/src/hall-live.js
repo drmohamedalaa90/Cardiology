@@ -39,6 +39,10 @@ export function publicPoll(p) {
     correct: p.reveal === "answer" ? correct : null,
     has_correct: correct.length > 0,
     time_limit: p.time_limit_s || null,
+    difficulty: p.difficulty || null,
+    // The hint can be opened while answering; the explanation only once the answer is revealed.
+    hint: p.hint || null,
+    explanation: p.reveal === "answer" ? (p.explanation || null) : null,
     // Countdown end (ms since epoch) while answers are open; "now" lets screens correct their clock.
     closes_at: p.status === "open" && p.closes_at ? new Date(p.closes_at).getTime() : null,
     now: Date.now()
@@ -48,6 +52,7 @@ export function publicPoll(p) {
 async function currentPoll(sql, moduleId) {
   const [p] = await sql`
     SELECT p.id, p.session_number, p.question, p.options, p.correct, p.image_url, p.status, p.reveal, p.display, p.time_limit_s, p.closes_at,
+      p.explanation, p.hint, p.difficulty,
       (SELECT count(*)::int FROM public.hall_poll_responses r WHERE r.poll_id = p.id) AS responders,
       (SELECT coalesce(jsonb_agg(x.c ORDER BY x.i), '[]'::jsonb) FROM (
          SELECT g.i, (SELECT count(*)::int FROM public.hall_poll_responses r WHERE r.poll_id = p.id AND r.selected = g.i) AS c
@@ -148,6 +153,7 @@ export async function livePollCore({ request, url, sql, env, origin, reply, body
       const sessionList = await sessions();
       const polls = await sql`
         SELECT p.id, p.session_number, p.question, p.options, p.correct, p.image_url, p.status, p.reveal, p.is_current, p.display_order, p.time_limit_s,
+          p.explanation, p.hint, p.difficulty,
           (SELECT count(*)::int FROM public.hall_poll_responses r WHERE r.poll_id = p.id) AS responders,
           (SELECT count(*)::int FROM public.hall_poll_responses r WHERE r.poll_id = p.id AND r.is_correct) AS correct_count
         FROM public.hall_polls p WHERE p.module_id = ${moduleId}
@@ -207,6 +213,9 @@ export async function livePollCore({ request, url, sql, env, origin, reply, body
     const limitRaw = Number(body.time_limit || 0);
     if (!Number.isFinite(limitRaw) || limitRaw < 0 || limitRaw > 3600 || (limitRaw > 0 && limitRaw < 5)) return reply({ error: "invalid_timer", message: "Set the timer between 5 seconds and 60 minutes, or leave it empty." }, 400, origin);
     const timeLimit = limitRaw ? Math.round(limitRaw) : null;
+    const explanation = cleanText(body.explanation, 2000) || null;
+    const hint = cleanText(body.hint, 300) || null;
+    const difficulty = ["easy", "medium", "hard"].includes(body.difficulty) ? body.difficulty : null;
     if (!question) return reply({ error: "question_required", message: "Write the question first." }, 400, origin);
     if (options.length < 2 || options.length > 6) return reply({ error: "choices_required", message: "Give between 2 and 6 choices." }, 400, origin);
     if (!Number.isInteger(sessionNumber) || sessionNumber < 1 || sessionNumber > 50) return reply({ error: "session_required", message: "Choose a session." }, 400, origin);
@@ -220,15 +229,16 @@ export async function livePollCore({ request, url, sql, env, origin, reply, body
         return reply({ error: "choices_locked", message: "Members already answered this question, so the number of choices cannot change." }, 409, origin);
       [saved] = await sql`
         UPDATE public.hall_polls SET session_number = ${sessionNumber}, question = ${question}, options = ${sql.json(options)},
-          correct = ${sql.json(correct)}, image_url = ${imageUrl}, time_limit_s = ${timeLimit}, updated_at = now()
+          correct = ${sql.json(correct)}, image_url = ${imageUrl}, time_limit_s = ${timeLimit},
+          explanation = ${explanation}, hint = ${hint}, difficulty = ${difficulty}, updated_at = now()
         WHERE id = ${existing.id} RETURNING id, is_current`;
       // Re-mark existing answers if the admin corrected the answer key.
       await sql`UPDATE public.hall_poll_responses SET is_correct = CASE WHEN ${correct.length} = 0 THEN NULL ELSE ${sql.json(correct)}::jsonb @> to_jsonb(selected) END WHERE poll_id = ${saved.id}`;
       if (saved.is_current) await broadcast(env, moduleId, await currentPoll(sql, moduleId));
     } else {
       [saved] = await sql`
-        INSERT INTO public.hall_polls (module_id, session_number, question, options, correct, image_url, time_limit_s, display_order, created_by)
-        VALUES (${moduleId}, ${sessionNumber}, ${question}, ${sql.json(options)}, ${sql.json(correct)}, ${imageUrl}, ${timeLimit},
+        INSERT INTO public.hall_polls (module_id, session_number, question, options, correct, image_url, time_limit_s, explanation, hint, difficulty, display_order, created_by)
+        VALUES (${moduleId}, ${sessionNumber}, ${question}, ${sql.json(options)}, ${sql.json(correct)}, ${imageUrl}, ${timeLimit}, ${explanation}, ${hint}, ${difficulty},
           (SELECT coalesce(max(display_order), 0) + 1 FROM public.hall_polls WHERE module_id = ${moduleId} AND session_number = ${sessionNumber}), ${userId})
         RETURNING id`;
     }

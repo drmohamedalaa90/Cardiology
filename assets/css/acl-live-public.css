@@ -548,6 +548,7 @@
 .lp-view-lecture #lpGame{display:none!important}
 /* Three participant tabs: Lectures · Quizzes · CardioCoin */
 .lp-tabs{grid-template-columns:repeat(3,1fr)}
+.lp-tabs.is-two{grid-template-columns:1fr 1fr}
 .lp-tabs button.is-off:not([aria-pressed="true"]){opacity:.55}
 .lp-view-game #lpEcg,.lp-view-game #lpLive{display:none!important}
 .lp-soon{text-align:center}
