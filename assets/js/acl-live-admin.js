@@ -1,9 +1,9 @@
 // Admin page for public live events: create an event, share its link/QR, run its questions.
 import { supabaseClient } from "./supabase-client.js";
-import { askText, askConfirm, showNotice } from "./acl-dialog.js?v=20261221b";
-import { startLive } from "./acl-live-core.js?v=20261221b";
-import { createGameAdmin } from "./acl-live-game.js?v=20261221b";
-import { createEcgAdmin } from "./acl-live-ecg.js?v=20261221b";
+import { askText, askConfirm, showNotice } from "./acl-dialog.js?v=20261221c";
+import { startLive } from "./acl-live-core.js?v=20261221c";
+import { createGameAdmin } from "./acl-live-game.js?v=20261221c";
+import { createEcgAdmin } from "./acl-live-ecg.js?v=20261221c";
 
 const API = "https://acl-neon-api.drmohamedalaa90.workers.dev";
 const PUBLIC_BASE = new URL("live.html", location.href).href.split("?")[0];
@@ -172,13 +172,69 @@ async function eventApi(method, body, query = "") {
   return data;
 }
 
-function idleHtml(presenter) {
+// The lecture's home screen before a question is sent: join QR + code, who is in,
+// rotating messages to warm the room up, the rules and the lecture's plan.
+const HYPE = [
+  "🔥 Fastest correct answers light up the big screen. Be quick, be right!",
+  "🧠 Every question sharpens your clinical instinct.",
+  "🏆 After each question the top responders get the spotlight.",
+  "💡 Stuck? Tap the hint on your phone.",
+  "🎯 A brave guess beats an empty answer.",
+  "⚡ Get ready: the first question is coming soon!",
+];
+const RULES = [
+  "Scan the QR code or type the code, then join with your <b>real full name</b>.",
+  "Questions pop up on your phone by themselves. Keep the page open.",
+  "<b>One answer per question</b>: once sent, it is final.",
+  "Speed counts: the <b>fastest correct answers</b> appear on the screen.",
+  "The correct answer and its explanation come after everyone has answered.",
+];
+let names = [], namesSeen = new Set(), namesFresh = new Set(), lobbyAt = 0;
+const hypeNow = () => HYPE[Math.floor(Date.now() / 7000) % HYPE.length];
+async function loadNames() {
+  try {
+    const rows = ((await eventApi("GET", null, "&guests=1")).guests || []).filter((g) => !g.banned);
+    const first = !namesSeen.size;
+    namesFresh = new Set(first ? [] : rows.filter((g) => !namesSeen.has(g.id)).map((g) => g.id));
+    rows.forEach((g) => namesSeen.add(g.id));
+    const changed = rows.map((g) => g.id).join() !== names.map((g) => g.id).join();
+    names = rows; // newest first
+    return changed;
+  } catch { return false; }
+}
+
+function idleHtml(presenter, lecture = {}) {
   if (!eventInfo) return "";
+  lobbyAt = Date.now();
   const link = joinLink(eventInfo.code);
-  return `<div class="lp-join-panel ${presenter ? "is-big" : ""}"><div class="lp-qr">${qrSvg(link)}</div>
-    <div class="lp-join-text"><span>JOIN ON YOUR PHONE</span><strong class="lp-join-url">${esc(link.replace(/^https?:\/\//, ""))}</strong>
-    <span>OR OPEN live.html AND TYPE THE CODE</span><b class="lp-code">${esc(eventInfo.code)}</b>
-    <p class="lp-joined"><b>${guests}</b> joined</p>${presenter ? "" : `<p class="lp-muted">${eventInfo.is_open ? "" : "Joining is closed. "}Choose a lecture above, prepare questions on the right, then press <b>Send</b>.</p>`}</div></div>`;
+  const polls = lecture.polls || [];
+  const count = (d) => polls.filter((q) => q.difficulty === d).length;
+  const levels = [["easy", "🟢 Easy"], ["medium", "🟠 Medium"], ["hard", "🔴 Hard"]].filter(([d]) => count(d)).map(([d, l]) => `<span>${l} · ${count(d)}</span>`).join("");
+  const limits = polls.map((q) => q.time_limit_s).filter(Boolean);
+  const seconds = limits.length ? Math.max(...limits) : 30;
+  const word = (lecture.word || "LECTURE").toLowerCase().replace(/^./, (c) => c.toUpperCase());
+  const heading = `${word} ${lecture.session || ""}${lecture.title && !lecture.title.toLowerCase().startsWith(word.toLowerCase()) ? " · " + esc(lecture.title) : ""}`;
+  const shown = names.slice(0, 60), more = names.length - shown.length;
+  const total = Math.max(guests, names.length);
+  return `<div class="lp-lobby ${presenter ? "is-big" : ""}">
+    <div class="lp-lobby-head"><span class="lp-lobby-kicker"><i class="hlp-dot"></i> ${eventInfo.is_open ? "JOIN NOW" : "JOINING IS CLOSED"}</span><h2>${heading}</h2>
+      <p class="lp-hype" id="lpHype" aria-live="polite">${hypeNow()}</p></div>
+    <div class="lp-lobby-join"><div class="lp-qr">${qrSvg(link)}</div>
+      <div class="lp-join-text"><span>SCAN OR OPEN</span><strong class="lp-join-url">${esc(link.replace(/^https?:\/\//, ""))}</strong>
+      <span>CODE</span><b class="lp-code">${esc(eventInfo.code)}</b>
+      <p class="lp-joined"><b>${total}</b> joined</p></div></div>
+    <div class="lp-lobby-info">
+      <section class="lp-rules"><h3>📋 How it works</h3><ol>${RULES.map((r) => `<li>${r}</li>`).join("")}</ol></section>
+      <section class="lp-plan"><h3>⏱ Today</h3>
+        <p><b>${polls.length || "A few"}</b> question${polls.length === 1 ? "" : "s"}</p>
+        ${levels ? `<div class="lp-levels">${levels}</div>` : ""}
+        <p>About <b>${seconds} s</b> to answer each</p></section>
+    </div>
+    <section class="lp-names"><h3>👋 Who's in <small>${total}</small></h3>${shown.length
+      ? `<ul>${shown.map((g) => `<li class="${namesFresh.has(g.id) ? "is-new" : ""}">${esc(g.name)}</li>`).join("")}${more > 0 ? `<li class="lp-more">+${more} more</li>` : ""}</ul>`
+      : `<p class="lp-muted">Be the first to join!</p>`}</section>
+    ${presenter ? "" : `<p class="lp-muted lp-lobby-tip">This is what the room sees before a question. Prepare questions on the right, then press <b>Send</b>.</p>`}
+  </div>`;
 }
 
 // Small QR + code beside every live question, so late arrivals can still join.
@@ -218,8 +274,15 @@ async function runEvent() {
     live.openConsole();
     // ECG Demystified is the default view of its own event only (not Cardio Rescue or others).
     if (isEcgEvent) void ecgAdmin.open();
-    // Keep the joined count fresh on the waiting screen.
-    setInterval(() => { if (document.visibilityState === "visible") void live.refresh(); }, 8000);
+    // Keep the joined count and the names fresh on the joining screen.
+    if (await loadNames()) live.render();
+    setInterval(async () => {
+      if (document.visibilityState !== "visible") return;
+      void live.refresh();
+      if (Date.now() - lobbyAt < 12000 && await loadNames()) live.render();
+    }, 8000);
+    // Rotate the warm-up message without redrawing the screen.
+    setInterval(() => { const h = document.getElementById("lpHype"); if (h && h.textContent !== hypeNow()) { h.textContent = hypeNow(); h.classList.remove("is-in"); void h.offsetWidth; h.classList.add("is-in"); } }, 1000);
   } catch (e) { showProblem(e); }
 }
 

@@ -4,7 +4,7 @@
 // count, then reveal results, the correct answer and the responder lists.
 // Participants: the question appears on their screen; they answer once.
 // Updates arrive over one WebSocket per page; if it drops, the page polls slowly until it reconnects.
-import { askConfirm } from "./acl-dialog.js?v=20261221b";
+import { askConfirm } from "./acl-dialog.js?v=20261221c";
 const LETTERS = "ABCDEF";
 const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -231,8 +231,13 @@ function renderConsole() {
   box.classList.toggle("is-game", takeover);
   if (takeover) { $("hlpWinner")?.remove(); return; }
   const live = $("hlpLive");
-  if (!p) {
-    live.innerHTML = cfg.idleHtml ? cfg.idleHtml(st.presenter) : `<div class="hlp-empty"><span>🗳</span><strong>No question on screen</strong><p>Choose a prepared question or write a new one, then press <b>Send</b>. It appears on every member's screen at once.</p></div>`;
+  // A question left over from another lecture does not stay on the stage: the chosen lecture
+  // opens on its joining screen until a question of this lecture is sent.
+  const stale = !!p && p.session_number !== st.session;
+  if (!p || stale) {
+    const lecture = { session: st.session, word: cfg.sessionWord, title: st.bank?.sessions?.find((x) => x.session_number === st.session)?.title || "", polls: (st.bank?.polls || []).filter((q) => q.session_number === st.session) };
+    const staleNote = stale && !st.presenter ? `<p class="hlp-private hlp-stale">📱 Phones still show the last question of ${esc(cfg.sessionWord.toLowerCase())} ${p.session_number}. <button type="button" data-op="end" class="ghost">⏹ Clear it from phones</button></p>` : "";
+    live.innerHTML = staleNote + (cfg.idleHtml ? cfg.idleHtml(st.presenter, lecture) : `<div class="hlp-empty"><span>🗳</span><strong>No question on screen</strong><p>Choose a prepared question or write a new one, then press <b>Send</b>. It appears on every member's screen at once.</p></div>`);
   } else {
     const listTitle = { fast: st.list && !st.list.has_correct ? "⚡ Fastest responders" : "⚡ Fastest correct answers", all: "👥 All responders", correct: "✓ All correct answers" }[p.display];
     const rows = st.list?.rows || [];
@@ -270,7 +275,7 @@ function renderConsole() {
 // Pressing 🏆 Winner shows the fastest correct answer in a pop-up on the console and the projector.
 function renderWinner() {
   const p = st.poll, rows = st.list?.rows || [];
-  const key = p && st.consoleOpen && p.display === "fast" && rows.length && !st.list.error ? p.id + ":" + rows[0].name : "";
+  const key = p && st.consoleOpen && p.session_number === st.session && p.display === "fast" && rows.length && !st.list.error ? p.id + ":" + rows[0].name : "";
   const old = $("hlpWinner");
   if (!key) { st.winnerKey = ""; old?.remove(); return; }
   if (key === st.winnerKey) return; // already shown (or closed by the admin)
