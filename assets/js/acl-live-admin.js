@@ -1,9 +1,9 @@
 // Admin page for public live events: create an event, share its link/QR, run its questions.
 import { supabaseClient } from "./supabase-client.js";
-import { askText, askConfirm, showNotice } from "./acl-dialog.js?v=20261221c";
-import { startLive } from "./acl-live-core.js?v=20261221c";
-import { createGameAdmin } from "./acl-live-game.js?v=20261221c";
-import { createEcgAdmin } from "./acl-live-ecg.js?v=20261221c";
+import { askText, askConfirm, showNotice } from "./acl-dialog.js?v=20261221d";
+import { startLive } from "./acl-live-core.js?v=20261221d";
+import { createGameAdmin } from "./acl-live-game.js?v=20261221d";
+import { createEcgAdmin } from "./acl-live-ecg.js?v=20261221d";
 
 const API = "https://acl-neon-api.drmohamedalaa90.workers.dev";
 const PUBLIC_BASE = new URL("live.html", location.href).href.split("?")[0];
@@ -189,11 +189,17 @@ const RULES = [
   "Speed counts: the <b>fastest correct answers</b> appear on the screen.",
   "The correct answer and its explanation come after everyone has answered.",
 ];
-let names = [], namesSeen = new Set(), namesFresh = new Set(), lobbyAt = 0;
+// Names are this lecture's check-ins: a phone checks in to the lecture the host has selected.
+let names = [], namesSeen = new Set(), namesFresh = new Set(), lobbyAt = 0, namesSession = 0, namesReady = true;
 const hypeNow = () => HYPE[Math.floor(Date.now() / 7000) % HYPE.length];
 async function loadNames() {
+  if (!namesSession) return false;
+  const session = namesSession;
   try {
-    const rows = ((await eventApi("GET", null, "&guests=1")).guests || []).filter((g) => !g.banned);
+    const data = await eventApi("GET", null, "&checkins=" + session);
+    if (session !== namesSession) return false; // the host switched lecture meanwhile
+    namesReady = data.ready !== false;
+    const rows = data.checkins || [];
     const first = !namesSeen.size;
     namesFresh = new Set(first ? [] : rows.filter((g) => !namesSeen.has(g.id)).map((g) => g.id));
     rows.forEach((g) => namesSeen.add(g.id));
@@ -215,14 +221,14 @@ function idleHtml(presenter, lecture = {}) {
   const word = (lecture.word || "LECTURE").toLowerCase().replace(/^./, (c) => c.toUpperCase());
   const heading = `${word} ${lecture.session || ""}${lecture.title && !lecture.title.toLowerCase().startsWith(word.toLowerCase()) ? " · " + esc(lecture.title) : ""}`;
   const shown = names.slice(0, 60), more = names.length - shown.length;
-  const total = Math.max(guests, names.length);
+  const total = names.length;
   return `<div class="lp-lobby ${presenter ? "is-big" : ""}">
     <div class="lp-lobby-head"><span class="lp-lobby-kicker"><i class="hlp-dot"></i> ${eventInfo.is_open ? "JOIN NOW" : "JOINING IS CLOSED"}</span><h2>${heading}</h2>
       <p class="lp-hype" id="lpHype" aria-live="polite">${hypeNow()}</p></div>
     <div class="lp-lobby-join"><div class="lp-qr">${qrSvg(link)}</div>
       <div class="lp-join-text"><span>SCAN OR OPEN</span><strong class="lp-join-url">${esc(link.replace(/^https?:\/\//, ""))}</strong>
       <span>CODE</span><b class="lp-code">${esc(eventInfo.code)}</b>
-      <p class="lp-joined"><b>${total}</b> joined</p></div></div>
+      <p class="lp-joined"><b>${total}</b> checked in</p></div></div>
     <div class="lp-lobby-info">
       <section class="lp-rules"><h3>📋 How it works</h3><ol>${RULES.map((r) => `<li>${r}</li>`).join("")}</ol></section>
       <section class="lp-plan"><h3>⏱ Today</h3>
@@ -230,7 +236,7 @@ function idleHtml(presenter, lecture = {}) {
         ${levels ? `<div class="lp-levels">${levels}</div>` : ""}
         <p>About <b>${seconds} s</b> to answer each</p></section>
     </div>
-    <section class="lp-names"><h3>👋 Who's in <small>${total}</small></h3>${shown.length
+    <section class="lp-names"><h3>👋 Who's in for ${heading.split(" · ")[0]} <small>${total}</small></h3>${!namesReady ? `<p class="lp-muted">Check-ins per lecture start once sql/2026-12-21-live-lecture-checkins.sql is run on Neon.</p>` : shown.length
       ? `<ul>${shown.map((g) => `<li class="${namesFresh.has(g.id) ? "is-new" : ""}">${esc(g.name)}</li>`).join("")}${more > 0 ? `<li class="lp-more">+${more} more</li>` : ""}</ul>`
       : `<p class="lp-muted">Be the first to join!</p>`}</section>
     ${presenter ? "" : `<p class="lp-muted lp-lobby-tip">This is what the room sees before a question. Prepare questions on the right, then press <b>Send</b>.</p>`}
@@ -246,6 +252,15 @@ function joinHtml() {
   return `<div class="lp-join-mini"><div class="lp-join-mini-qr">${joinCache.svg}</div><div class="lp-join-mini-text"><span>📱 SCAN TO JOIN</span><b>${esc(eventInfo.code)}</b><small>${esc(link.replace(/^https?:\/\//, ""))}</small></div></div>`;
 }
 
+// The host's selected lecture is the one phones check in to; its joining screen lists them.
+let liveRef = null;
+async function selectLecture(n) {
+  if (n === namesSession) return;
+  namesSession = n; names = []; namesSeen = new Set(); namesFresh = new Set();
+  try { await eventApi("POST", { action: "set_session", session_number: n }); } catch {}
+  if (await loadNames() || liveRef) liveRef?.render();
+}
+
 // CardioCoin is switched off for now: set to true to bring it back.
 const CARDIOCOIN_AVAILABLE = false;
 
@@ -253,7 +268,7 @@ async function runEvent() {
   try {
     const game = createGameAdmin({ api: eventApi, enabled: CARDIOCOIN_AVAILABLE, joinHtml: () => (eventInfo ? joinHtml().replace("lp-join-mini", "lp-join-mini cc-join") : "") });
     const live = await startLive({
-      api: eventApi, key: "event-" + eventParam, sessionWord: "LECTURE", idleHtml, joinHtml,
+      api: eventApi, key: "event-" + eventParam, sessionWord: "LECTURE", idleHtml, joinHtml, onSession: (n) => void selectLecture(n),
       onGame: (g, now) => game.onGame(g, now), consoleOverride: (presenter) => game.consoleOverride(presenter),
       onLectureQuestion: () => game.lectureShown(),
       mediaToken: async () => (await tokens())[0] || "",
@@ -274,8 +289,9 @@ async function runEvent() {
     live.openConsole();
     // ECG Demystified is the default view of its own event only (not Cardio Rescue or others).
     if (isEcgEvent) void ecgAdmin.open();
-    // Keep the joined count and the names fresh on the joining screen.
-    if (await loadNames()) live.render();
+    liveRef = live;
+    if (namesSession && await loadNames()) live.render();
+    // Keep this lecture's check-ins fresh on the joining screen.
     setInterval(async () => {
       if (document.visibilityState !== "visible") return;
       void live.refresh();

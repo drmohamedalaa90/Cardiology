@@ -399,6 +399,16 @@ const EVENT_VIEWS = ["lecture", "ecg", "game"];
 const eventView = (v) => (EVENT_VIEWS.includes(v) ? v : "ecg");
 const publicEvent = (e) => e && { id: e.id, code: e.code, title: e.title, is_open: e.is_open, default_view: eventView(e.default_view) };
 
+// A guest checks in to the lecture the host has on (live_events.current_session) whenever their
+// phone joins, opens, wakes up or answers. Quietly skipped before the check-in SQL is run.
+async function checkIn(sql, event, guestId) {
+  const session = Number(event.current_session);
+  if (!Number.isInteger(session) || session < 1 || session > 50) return;
+  try {
+    await sql`INSERT INTO public.live_event_checkins (event_id, session_number, guest_id) VALUES (${event.id}, ${session}, ${guestId}) ON CONFLICT DO NOTHING`;
+  } catch {}
+}
+
 async function guestFromRequest(request, env, sql, event) {
   const match = (request.headers.get("Authorization") || "").match(/^Bearer\s+(.+)$/);
   if (!match || !env.AUTH_SESSION_SECRET) return null;
@@ -421,7 +431,7 @@ export async function handleEventPublic({ request, url, sql, env, origin, reply 
   }
   const code = String((request.method === "GET" ? url.searchParams.get("code") : body.code) || "").trim().toUpperCase();
   if (!CODE_RE.test(code)) return reply({ error: "invalid_code", message: "Check the event code." }, 400, origin);
-  const [event] = await sql`SELECT e.id::text AS id, e.code, e.title, e.is_open, to_jsonb(e) ->> 'default_view' AS default_view FROM public.live_events e WHERE e.code = ${code}`;
+  const [event] = await sql`SELECT e.id::text AS id, e.code, e.title, e.is_open, to_jsonb(e) ->> 'default_view' AS default_view, to_jsonb(e) ->> 'current_session' AS current_session FROM public.live_events e WHERE e.code = ${code}`;
   if (!event) return reply({ error: "event_not_found", message: "No live event has this code." }, 404, origin);
   if (body.action === "join") {
     if (!event.is_open) return reply({ error: "event_closed", message: "This event is closed." }, 403, origin);
@@ -432,6 +442,7 @@ export async function handleEventPublic({ request, url, sql, env, origin, reply 
     const [g] = await sql`INSERT INTO public.live_event_guests (event_id, name) VALUES (${event.id}, ${name}) RETURNING guest_id::text AS id`;
     const token = await new SignJWT({ ev: event.id }).setProtectedHeader({ alg: "HS256" }).setSubject(g.id)
       .setIssuer("acl-neon-api").setAudience("acl-live-guest").setIssuedAt().setExpirationTime("2d").sign(ticketKey(env));
+    await checkIn(sql, event, g.id);
     return reply({ ok: true, token, name, event: publicEvent(event) }, 200, origin);
   }
   const guest = await guestFromRequest(request, env, sql, event);
@@ -445,6 +456,7 @@ export async function handleEventPublic({ request, url, sql, env, origin, reply 
   if ((request.method === "GET" && url.searchParams.get("ecg")) || String(body.action || "").startsWith("ecg_"))
     return ecgGuest({ sql, origin, reply, body, event, guest, method: request.method });
   if (request.method === "POST" && !["answer", "ticket"].includes(body.action)) return reply({ error: "unsupported_action" }, 400, origin);
+  if (request.method === "GET" || body.action === "answer") await checkIn(sql, event, guest.id);
   return livePollCore({ request, url, sql, env, origin, reply, body, moduleId: "event-" + event.id, admin: false, userId: guest.id,
     sessions: async () => eventSessions(), extra: { event: publicEvent(event), joined: true, name: guest.name } });
 }
@@ -481,7 +493,7 @@ export async function handleEventAdmin({ request, url, sql, env, origin, reply, 
     return reply({ error: "event_required" }, 400, origin);
   }
   if (!UUID_RE.test(eventId)) return reply({ error: "invalid_event" }, 400, origin);
-  const [event] = await sql`SELECT e.id::text AS id, e.code, e.title, e.is_open, to_jsonb(e) ->> 'default_view' AS default_view FROM public.live_events e WHERE e.id = ${eventId}`;
+  const [event] = await sql`SELECT e.id::text AS id, e.code, e.title, e.is_open, to_jsonb(e) ->> 'default_view' AS default_view, to_jsonb(e) ->> 'current_session' AS current_session FROM public.live_events e WHERE e.id = ${eventId}`;
   if (!event) return reply({ error: "event_not_found", message: "This event no longer exists." }, 404, origin);
   if (body.action === "update_event") {
     const title = body.title !== undefined ? cleanText(body.title, 120) : event.title;
@@ -503,6 +515,28 @@ export async function handleEventAdmin({ request, url, sql, env, origin, reply, 
       await tx`DELETE FROM public.live_events WHERE id = ${event.id}`;
     });
     return reply({ ok: true, deleted: event.id }, 200, origin);
+  }
+  // The lecture the host has on: phones that open now check in to it.
+  if (body.action === "set_session") {
+    const session = Number(body.session_number);
+    if (!Number.isInteger(session) || session < 1 || session > 50) return reply({ error: "invalid_session" }, 400, origin);
+    try { await sql`UPDATE public.live_events SET current_session = ${session} WHERE id = ${event.id}`; }
+    catch { return reply({ error: "checkins_not_ready", message: "Run sql/2026-12-21-live-lecture-checkins.sql on Neon first." }, 503, origin); }
+    return reply({ ok: true, current_session: session }, 200, origin);
+  }
+  // Who checked in to one lecture (newest first), for that lecture's joining screen.
+  if (request.method === "GET" && url.searchParams.get("checkins")) {
+    const session = Number(url.searchParams.get("checkins"));
+    if (!Number.isInteger(session) || session < 1 || session > 50) return reply({ error: "invalid_session" }, 400, origin);
+    try {
+      const rows = await sql`SELECT g.guest_id::text AS id, g.name, c.checked_in_at
+        FROM public.live_event_checkins c JOIN public.live_event_guests g ON g.guest_id = c.guest_id
+        WHERE c.event_id = ${event.id} AND c.session_number = ${session} AND (to_jsonb(g) ->> 'banned_at') IS NULL
+        ORDER BY c.checked_in_at DESC LIMIT 2000`;
+      return reply({ session_number: session, checkins: rows, ready: true }, 200, origin);
+    } catch {
+      return reply({ session_number: session, checkins: [], ready: false }, 200, origin);
+    }
   }
   // Participants: the host sees everyone who joined and can ban a fake name (or lift the ban).
   if (request.method === "GET" && url.searchParams.get("guests")) {

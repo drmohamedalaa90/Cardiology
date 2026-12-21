@@ -4,7 +4,7 @@
 // count, then reveal results, the correct answer and the responder lists.
 // Participants: the question appears on their screen; they answer once.
 // Updates arrive over one WebSocket per page; if it drops, the page polls slowly until it reconnects.
-import { askConfirm } from "./acl-dialog.js?v=20261221c";
+import { askConfirm } from "./acl-dialog.js?v=20261221d";
 const LETTERS = "ABCDEF";
 const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -117,6 +117,7 @@ async function loadBank() {
       const saved = Number(localStorage.getItem("acl-live-session:" + cfg.key));
       const numbers = st.bank.sessions.map((s) => s.session_number);
       st.session = numbers.includes(saved) ? saved : numbers[0] || 1;
+      cfg.onSession?.(st.session);
     }
   } catch (e) { st.bank = { error: e.message, sessions: [], polls: [] }; }
   render();
@@ -472,7 +473,7 @@ function bindEvents() {
   $("hlpConsoleClose").addEventListener("click", closeConsole);
   $("hlpPresenter").addEventListener("click", () => { st.presenter = !st.presenter; $("hlpPresenter").textContent = st.presenter ? "✎ Control view" : "⛶ Presenter view"; render(); });
   $("hlpFullscreen").addEventListener("click", () => { const el = $("hlpConsole"); if (document.fullscreenElement) document.exitFullscreen?.(); else el.requestFullscreen?.().catch(() => {}); });
-  $("hlpSession").addEventListener("change", (e) => { st.session = Number(e.target.value); st.editing = null; localStorage.setItem("acl-live-session:" + cfg.key, st.session); render(); });
+  $("hlpSession").addEventListener("change", (e) => { st.session = Number(e.target.value); st.editing = null; localStorage.setItem("acl-live-session:" + cfg.key, st.session); cfg.onSession?.(st.session); render(); });
   $("hlpConsole").addEventListener("click", async (e) => {
     if (e.target.id === "hlpWinner" || e.target.closest("[data-winner-close]")) { $("hlpWinner")?.remove(); return; }
     const t = e.target.closest("button");
