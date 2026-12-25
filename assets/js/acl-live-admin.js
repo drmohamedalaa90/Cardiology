@@ -300,6 +300,8 @@ async function runEvent() {
     live.openConsole();
     // ECG Demystified is the default view of its own event only (not Cardio Rescue or others).
     if (isEcgEvent) void ecgAdmin.open();
+    // The Cup is the first screen of Cardio Rescue; closing it (✕) gives the lectures.
+    else document.getElementById("cupOpen")?.click();
     liveRef = live;
     if (namesSession && await loadNames()) live.render();
     // Keep this lecture's check-ins fresh on the joining screen.

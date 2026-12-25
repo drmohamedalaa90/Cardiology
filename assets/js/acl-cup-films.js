@@ -324,9 +324,29 @@ function finalScore() {
 export const FILMS = { draw: { length: drawLength, paint: drawScene, score: drawScore }, final: { length: () => FINAL, paint: finalScene, score: finalScore } };
 export function paintAt(ctx, film, t, data) { g = ctx; g.setTransform(1, 0, 0, 1, 0, 0); film.paint(t, data); }
 export { orchestra };
+/* The way out of every sound: louder than the notes themselves, with a limiter so it never cracks, and to the
+   speaker the host chose (the laptop, while the picture goes to the projector). Remembered on this computer. */
+const keep = { get: (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* private window */ } } };
+const outs = new Set();
+function way(ac) {
+  const gain = ac.createGain(), lim = ac.createDynamicsCompressor(); gain.gain.value = sound.get().loud;
+  lim.threshold.value = -5; lim.knee.value = 4; lim.ratio.value = 20; lim.attack.value = .002; lim.release.value = .12; gain.connect(lim); lim.connect(ac.destination);
+  const o = { ac, gain }; outs.add(o); const { sink } = sound.get(); if (sink && ac.setSinkId) ac.setSinkId(sink === "default" ? "" : sink).catch(() => {});
+  return gain;
+}
+export const sound = {
+  canChoose: () => "setSinkId" in (window.AudioContext?.prototype || {}),
+  get: () => ({ sink: keep.get("acl-cup-speaker", ""), loud: Number(keep.get("acl-cup-loud", 2.5)) || 2.5 }),
+  louder(v) { keep.set("acl-cup-loud", v); for (const o of outs) if (o.ac.state === "closed") outs.delete(o); else o.gain.gain.value = v; },
+  async choose(id) {
+    try { const ac = new AudioContext(); await ac.setSinkId(id === "default" ? "" : id); await ac.close(); } catch { return false; }
+    keep.set("acl-cup-speaker", id); for (const o of outs) if (o.ac.state === "closed") outs.delete(o); else await o.ac.setSinkId(id === "default" ? "" : id).catch(() => {});
+    return true;
+  }
+};
 async function play(film, canvas, data, stopped) {
   canvas.width = W; canvas.height = H; const ctx = canvas.getContext("2d", { alpha: false }), length = film.length(data), notes = film.score(data).sort((a, b) => a[0] - b[0]);
-  let ac = null, band = null; try { ac = new (window.AudioContext || window.webkitAudioContext)(); void ac.resume(); band = orchestra(ac, ac.destination); } catch { ac = null; }
+  let ac = null, band = null; try { ac = new (window.AudioContext || window.webkitAudioContext)(); void ac.resume(); band = orchestra(ac, way(ac)); } catch { ac = null; }
   hall(); backs();
   const start = performance.now() + 120, zero = ac ? ac.currentTime + .12 : 0; let i = 0;
   // A timer as well: a covered window pauses animation frames, and the film must still end.
@@ -337,6 +357,7 @@ async function play(film, canvas, data, stopped) {
     while (i < notes.length && notes[i][0] < t + .7) { const [at0, name, args] = notes[i++]; if (band && at0 > t - .15) band[name](Math.max(ac.currentTime + .005, zero + at0), ...args); }
     paintAt(ctx, film, t, data); await frame();
   }
+  if (!stopped()) paintAt(ctx, film, length - 1.2, data); // the last picture stays until the host goes on
   if (ac) { band.master.gain.setTargetAtTime(0, ac.currentTime, .12); setTimeout(() => ac.close().catch(() => {}), 700); }
 }
 export const drawFilm = (canvas, data, stopped) => play(FILMS.draw, canvas, data, stopped);
@@ -347,7 +368,7 @@ export const finalFilm = (canvas, data, stopped) => play(FILMS.final, canvas, da
 let live = null;
 export function cue(name) {
   try {
-    if (!live) { const ac = new (window.AudioContext || window.webkitAudioContext)(); live = { ac, band: orchestra(ac, ac.destination) }; }
+    if (!live) { const ac = new (window.AudioContext || window.webkitAudioContext)(); live = { ac, band: orchestra(ac, way(ac)) }; }
     void live.ac.resume(); const b = live.band, t = live.ac.currentTime + .03;
     if (name === "ready") { [0, 1, 2].forEach((i) => { b.drum(t + i, .7, 31); b.beep(t + i, .09); }); b.riser(t + 1, 2, .14); }
     else if (name === "open") { b.braam(t, 33, .2, .9); b.crash(t, .14); }
