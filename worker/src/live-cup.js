@@ -26,7 +26,7 @@ const ROUNDS = ["r32", "r16", "r8", "r4", "r2"];
 const DEFAULTS = {
   size: 32,
   // n questions, s seconds each, l = level: League points for each correct answer
-  q: { n: 10, s: 30, l: 1 }, p: { n: 5, s: 30, l: 1 }, r32: { n: 5, s: 30, l: 1 }, r16: { n: 5, s: 30, l: 2 }, r8: { n: 5, s: 30, l: 3 }, r4: { n: 5, s: 30, l: 5 }, r2: { n: 7, s: 30, l: 5 }
+  q: { n: 10, s: 30, l: 1 }, p: { n: 5, s: 30, l: 1 }, r32: { n: 5, s: 30, l: 1 }, r16: { n: 5, s: 30, l: 2 }, r8: { n: 5, s: 60, l: 3 }, r4: { n: 5, s: 90, l: 5 }, r2: { n: 7, s: 90, l: 5 }
 };
 const LEVELS = [1, 2, 3, 5];               // easy, intermediate, hard, expert
 const GROUPS = [1, 2, 3, 4, 5, 0, 6, 7];   // the bracket from top to bottom; 0 = the four from the play-off
