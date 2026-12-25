@@ -1,8 +1,8 @@
 // Public live event page: guests join with their name (no ACL account, no login page).
-import { startLive } from "./acl-live-core.js?v=20261225b";
-import { createGameGuest } from "./acl-live-game.js?v=20261225b";
-import { createEcgGuest } from "./acl-live-ecg.js?v=20261225b";
-import { createCupGuest } from "./acl-live-cup.js?v=20261225b";
+import { startLive } from "./acl-live-core.js?v=20261226a";
+import { createGameGuest } from "./acl-live-game.js?v=20261226a";
+import { createEcgGuest } from "./acl-live-ecg.js?v=20261226a";
+import { createCupGuest } from "./acl-live-cup.js?v=20261226a";
 
 const API = "https://acl-neon-api.drmohamedalaa90.workers.dev";
 const main = document.getElementById("lpMain");
@@ -117,7 +117,7 @@ async function start() {
   // The Cardio Rescue Cup belongs to Cardio Rescue events only.
   const cupEvent = /cardio\s*rescue/i.test(eventInfo.title || ""), cupBox = document.getElementById("lpCup");
   const cup = cupEvent ? createCupGuest({ api, host: cupBox, onChange: () => { syncTabs(); live?.render(); } }) : null;
-  if (cup) { tabs.classList.remove("is-two"); tabs.classList.add("is-three"); cup.attach({ shown: () => view === "cup" }); }
+  if (cup) { tabs.classList.remove("is-two"); tabs.classList.add("is-three"); cup.attach({ shown: () => view === "cup", live: () => live?.isLive?.() }); }
   else tabs.querySelector('[data-tab="cup"]').remove();
   let view = ["lecture", "ecg", "game"].includes(eventInfo.default_view) ? eventInfo.default_view : "ecg";
   if (!ecgEvent && view === "ecg") view = "lecture";
@@ -164,7 +164,7 @@ async function start() {
   // A lecture's own code: only that lecture's questions reach this phone.
   live = await startLive({ api, key: "event-" + eventInfo.id, mode: "page", memberHost: host, waitingHtml, sessionWord: "LECTURE", mediaToken: async () => "",
     onlySession: eventInfo.lecture || null,
-    onCup: () => cup?.onNudge(),
+    onCup: (m) => cup?.onNudge(m),
     onGame: (g, now) => game.onGame(g, now), memberOverride: () => view !== "lecture",
     // A new lecture question: show it, unless an ECG quiz attempt is running (then a dot on Lectures).
     onLectureQuestion: () => { if (ecg.inProgress() || ecg.inQuestion() || cup?.inQuestion()) lectureNew = true; else view = "lecture"; syncTabs(); } });
@@ -185,7 +185,7 @@ async function startCup(event) {
   const goLive = async () => {
     if (live || !localStorage.getItem(tokenKey())) return;
     live = {};
-    try { await startLive({ api, key: "event-" + event.id, mode: "page", memberHost: document.getElementById("lpLive"), waitingHtml: () => "", sessionWord: "LECTURE", mediaToken: async () => "", memberOverride: () => true, onLectureQuestion: () => {}, onCup: () => cup.onNudge() }); }
+    try { live = await startLive({ api, key: "event-" + event.id, mode: "page", memberHost: document.getElementById("lpLive"), waitingHtml: () => "", sessionWord: "LECTURE", mediaToken: async () => "", memberOverride: () => true, onLectureQuestion: () => {}, onCup: (m) => cup.onNudge(m) }); }
     catch { live = null; }
   };
   const pass = async (name) => {
@@ -202,7 +202,7 @@ async function startCup(event) {
     return data;
   };
   const cup = createCupGuest({ api: cupApi, host: document.getElementById("lpCup"), onChange: () => {} });
-  cup.attach({ shown: () => true });
+  cup.attach({ shown: () => true, live: () => live?.isLive?.() });
   await cup.load();
   void goLive();
 }

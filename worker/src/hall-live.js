@@ -339,6 +339,8 @@ export class HallLive extends DurableObject {
       server.send(JSON.stringify(stamp(last || { kind: "state", poll: null })));
       const game = await this.ctx.storage.get("game");
       if (game) server.send(JSON.stringify({ kind: "game", game, now: Date.now() }));
+      const cup = await this.ctx.storage.get("cup");
+      if (cup) server.send(JSON.stringify({ kind: "cup", play: cup, now: Date.now() }));
       return new Response(null, { status: 101, webSocket: client });
     }
     if (request.method === "POST" && url.pathname === "/broadcast") {
@@ -351,8 +353,11 @@ export class HallLive extends DurableObject {
         return new Response("ok");
       }
       if (message.kind === "cup") {
-        // Cardio Rescue Cup: only a nudge, each phone then asks for its own state.
-        for (const ws of this.ctx.getWebSockets()) { try { ws.send(JSON.stringify({ kind: "cup", now: Date.now() })); } catch {} }
+        // Cardio Rescue Cup: the open question itself, so every phone gets it at the same moment; without one it is
+        // only a nudge and each phone asks for its own state.
+        if (message.play) await this.ctx.storage.put("cup", message.play); else await this.ctx.storage.delete("cup");
+        const text = JSON.stringify({ kind: "cup", play: message.play ?? null, now: Date.now() });
+        for (const ws of this.ctx.getWebSockets()) { try { ws.send(text); } catch {} }
         return new Response("ok");
       }
       const state = { kind: "state", poll: message.poll ?? null };

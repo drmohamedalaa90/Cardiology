@@ -2,24 +2,37 @@
 //
 // The Cup has its own join link. Registration (full name + year) gives a player code (2 letters + 2 digits).
 // On cup day the host opens the entry: every player enters with first name + year + code, and only those
-// who entered compete. Then the draw puts everyone in the pot of their year -> qualifying: each pot
-// answers its own questions -> the best k of every pot go straight to the bracket, everyone else plays one
-// play-off for the k seats left (32 = 7 pots x 4 + 4) -> knockout rounds down to the final. Every round is
-// drawn between players of the same year, or the closest one.
+// who entered compete. Then the draw puts everyone in the pot of their year -> qualifying: the pots play one
+// after the other -> the best k of every pot go straight to the bracket, and the play-off gives the k seats left
+// (32 = 7 pots x 4 + 4). The bracket is fixed: each year plays inside its own group (1st v 4th, 2nd v 3rd) until
+// it has a champion, the play-off four are drawn at random, then Year 1 v 2, 3 v 4, 5 v play-off, Intern 1 v 2.
 //
-// A stage runs as a "heat": players answer on their own phone, one question at a time, in their own order,
-// with a time limit per question counted by the server. A sent answer is final. Reloading does not stop the clock.
-// Most correct answers wins, then the least total time. No phone learns a result or a key before the heat is closed.
+// The League runs quietly beside the Cup: every round is open to everybody who entered. Only the competitors of
+// that round can win it, but each correct answer of anybody gives League points by the level of the round. It is
+// shown to the players only when the host reveals it, after the final.
+//
+// A round runs as a "heat", and the host drives it from the big screen: every question opens for the whole hall at
+// the same moment (it travels inside the live message, so nobody gets it earlier), and closes when its time is over.
+// The state of the show is kept in the heat: sets.run = { v, phase, i, asked, opens, ends }.
+//   ready -> q (question i; after `ends` the percentages) -> ... -> rev (answers reviewed) -> rank (result) -> closed
+// A sent answer is final. Most correct answers wins, then the least time on them. No phone gets a key before the
+// review, and no result before the host has shown it.
+// Knockout: the round of 32 plays both matches of a year together, later rounds match by match. A draw goes to extra
+// questions; from the third one, two right answers are separated by speed.
 
 export const POTS = ["", "Year 1", "Year 2", "Year 3", "Year 4", "Year 5", "Intern 1", "Intern 2"];
 export const STAGES = ["q", "p", "r32", "r16", "r8", "r4", "r2"];
 const ROUNDS = ["r32", "r16", "r8", "r4", "r2"];
 const DEFAULTS = {
   size: 32,
-  q: { n: 10, s: 30 }, p: { n: 5, s: 30 }, r32: { n: 5, s: 30 }, r16: { n: 5, s: 30 }, r8: { n: 5, s: 30 }, r4: { n: 5, s: 30 }, r2: { n: 7, s: 30 }
+  // n questions, s seconds each, l = level: League points for each correct answer
+  q: { n: 10, s: 30, l: 1 }, p: { n: 5, s: 30, l: 1 }, r32: { n: 5, s: 30, l: 1 }, r16: { n: 5, s: 30, l: 2 }, r8: { n: 5, s: 30, l: 3 }, r4: { n: 5, s: 30, l: 5 }, r2: { n: 7, s: 30, l: 5 }
 };
-const JOIN_MS = 60000;   // extra time to open the phone and press Start
-const GRACE_MS = 2000;   // network delay allowed on top of a question's limit
+const LEVELS = [1, 2, 3, 5];               // easy, intermediate, hard, expert
+const GROUPS = [1, 2, 3, 4, 5, 0, 6, 7];   // the bracket from top to bottom; 0 = the four from the play-off
+const LEAD_MS = 3000;    // "get ready": the question travels to every phone before it opens
+const GRACE_MS = 1500;   // network delay allowed on top of a question's limit
+const SPEED_FROM = 3;    // the extra question from which speed decides
 const WIN_POINTS = 10;   // Year Cup points for a knockout win
 const BEST = 5;          // Year Cup: the best five of each year count
 const PLAYER_LIMIT = 1000;
@@ -38,8 +51,8 @@ const shuffled = (n) => { const a = Array.from({ length: n }, (_, i) => i); for 
 export function settingsOf(raw) {
   const out = { size: [8, 16, 32].includes(Number(raw?.size)) ? Number(raw.size) : DEFAULTS.size };
   for (const k of STAGES) {
-    const n = Math.round(Number(raw?.[k]?.n)), s = Math.round(Number(raw?.[k]?.s));
-    out[k] = { n: n >= 1 && n <= 40 ? n : DEFAULTS[k].n, s: s >= 5 && s <= 300 ? s : DEFAULTS[k].s };
+    const n = Math.round(Number(raw?.[k]?.n)), s = Math.round(Number(raw?.[k]?.s)), l = Number(raw?.[k]?.l);
+    out[k] = { n: n >= 1 && n <= 40 ? n : DEFAULTS[k].n, s: s >= 5 && s <= 300 ? s : DEFAULTS[k].s, l: LEVELS.includes(l) ? l : DEFAULTS[k].l };
   }
   return out;
 }
@@ -53,37 +66,83 @@ export function fullName(value) {
 
 const better = (a, b) => b.score - a.score || a.ms - b.ms || (a.name < b.name ? -1 : 1);
 
-// Pairs the players for a round: same year first (best against lowest), a player left over meets the closest year.
-// Players must carry { id, pot, seed } with seed 1 = best. With an odd number, the best seed goes through (p2 = null).
-export function pairUp(players) {
-  const list = [...players], pairs = [];
-  if (list.length % 2) {
-    const top = list.reduce((a, b) => (b.seed < a.seed ? b : a));
-    list.splice(list.indexOf(top), 1);
-    pairs.push([top, null]);
-  }
-  let carry = null;
-  for (let pot = 1; pot <= 7; pot++) {
-    const pool = list.filter((p) => p.pot === pot).sort((a, b) => a.seed - b.seed);
-    if (carry && pool.length) { pairs.push([carry, pool.pop()]); carry = null; }
-    if (pool.length % 2) carry = pool.pop();
-    while (pool.length) pairs.push([pool.shift(), pool.pop()]);
-  }
-  return pairs;
+// The first knockout round. `direct[pot]` holds the best k of each year in order, `playoff` the play-off winners in
+// order: the first k form their own group in random order, any others take the empty seats of short years.
+export function firstRound(direct, playoff, k) {
+  const own = playoff.slice(0, k), spare = playoff.slice(k), mixed = shuffled(own.length).map((i) => own[i]);
+  const groups = GROUPS.map((pot) => Array.from({ length: k }, (_, i) => (pot ? direct[pot]?.[i] : mixed[i]) || null));
+  for (const g of groups) for (let i = 0; i < k; i++) if (!g[i] && spare.length) g[i] = spare.shift();
+  const pairs = k === 4 ? groups.flatMap((g) => [[g[0], g[3]], [g[1], g[2]]]) : k === 2 ? groups : [0, 2, 4, 6].map((i) => [groups[i][0], groups[i + 1][0]]);
+  return seat(pairs);
 }
-export const roundFor = (n) => (n > 16 ? "r32" : n > 8 ? "r16" : n > 4 ? "r8" : n > 2 ? "r4" : "r2");
+// Winners of slots 1 and 2 meet in slot 1 of the next round, 3 and 4 in slot 2, and so on.
+export function nextRound(matches) {
+  const won = new Map(matches.map((m) => [m.slot, m.winner])), pairs = [];
+  for (let s = 1; s <= Math.max(...won.keys()); s += 2) pairs.push([won.get(s) || null, won.get(s + 1) || null]);
+  return seat(pairs);
+}
+// An empty side means the other one goes through; an empty match does not exist.
+const seat = (pairs) => pairs.map(([a, b], i) => ({ slot: i + 1, p1: a || b, p2: a ? b : null })).filter((m) => m.p1);
 
 /* ---------------- loading and derived state ---------------- */
-async function load(sql, eventId) {
-  const [cup] = await sql`SELECT reg_open, drawn_at, settings, entry_open, join_code FROM public.live_cups WHERE event_id = ${eventId}`;
-  const players = await sql`SELECT p.id::text AS id, p.guest_id::text AS guest_id, p.name, p.pot, p.code, p.registered_at, p.removed_at, p.entered_at, to_jsonb(g) ->> 'banned_at' AS banned_at
-    FROM public.live_cup_players p LEFT JOIN public.live_event_guests g ON g.guest_id = p.guest_id WHERE p.event_id = ${eventId} ORDER BY p.registered_at, p.id`;
-  const heats = await sql`SELECT id::text AS id, stage, pot, count, seconds, started_at, closes_at, closed_at FROM public.live_cup_heats WHERE event_id = ${eventId} ORDER BY started_at`;
-  const matches = await sql`SELECT id::text AS id, stage, slot, p1::text AS p1, p2::text AS p2, winner::text AS winner, decided FROM public.live_cup_matches WHERE event_id = ${eventId} ORDER BY slot`;
-  const attempts = heats.length ? await sql`SELECT a.heat_id::text AS heat_id, a.player_id::text AS player_id, a.pos, a.score, a.ms, a.finished_at
-    FROM public.live_cup_attempts a JOIN public.live_cup_heats h ON h.id = a.heat_id WHERE h.event_id = ${eventId}` : [];
-  return derive({ exists: !!cup, cup: cup || { reg_open: false, entry_open: false, join_code: null, drawn_at: null, settings: {} }, players, heats, matches, attempts });
+// Every phone asks after every change, so nothing is read twice: one small query returns a stamp of the whole
+// state, and the full rows are fetched only when the stamp is new. Answers of closed rounds never change.
+// clock_timestamp() in these queries keeps a connection pooler from answering them out of its own cache.
+const states = new Map();
+async function stampOf(sql, eventId) {
+  const [row] = await sql`SELECT md5(concat_ws('|',
+    (SELECT c::text FROM public.live_cups c WHERE c.event_id = ${eventId}),
+    (SELECT string_agg(p::text || coalesce(to_jsonb(g) ->> 'banned_at', ''), ',' ORDER BY p.id) FROM public.live_cup_players p LEFT JOIN public.live_event_guests g ON g.guest_id = p.guest_id WHERE p.event_id = ${eventId}),
+    (SELECT string_agg(h.id::text || coalesce(h.closed_at::text, '') || coalesce(h.sets ->> 'run', ''), ',' ORDER BY h.id) FROM public.live_cup_heats h WHERE h.event_id = ${eventId}),
+    (SELECT string_agg(m::text, ',' ORDER BY m.id) FROM public.live_cup_matches m WHERE m.event_id = ${eventId}))) AS stamp, clock_timestamp() AS at`;
+  return row.stamp;
 }
+async function load(sql, eventId) {
+  const stamp = await stampOf(sql, eventId);
+  let state = states.get(eventId);
+  if (state?.stamp !== stamp) {
+    const [cup] = await sql`SELECT reg_open, drawn_at, settings, entry_open, join_code FROM public.live_cups WHERE event_id = ${eventId} AND clock_timestamp() IS NOT NULL`;
+    const players = await sql`SELECT p.id::text AS id, p.guest_id::text AS guest_id, p.name, p.pot, p.code, p.registered_at, p.removed_at, p.entered_at, to_jsonb(g) ->> 'banned_at' AS banned_at
+      FROM public.live_cup_players p LEFT JOIN public.live_event_guests g ON g.guest_id = p.guest_id WHERE p.event_id = ${eventId} AND clock_timestamp() IS NOT NULL ORDER BY p.registered_at, p.id`;
+    const heats = await sql`SELECT id::text AS id, stage, pot, count, seconds, started_at, closed_at, sets -> 'run' AS run FROM public.live_cup_heats WHERE event_id = ${eventId} AND clock_timestamp() IS NOT NULL ORDER BY started_at`;
+    const matches = await sql`SELECT id::text AS id, stage, slot, p1::text AS p1, p2::text AS p2, winner::text AS winner, decided FROM public.live_cup_matches WHERE event_id = ${eventId} AND clock_timestamp() IS NOT NULL ORDER BY slot`;
+    const closed = heats.filter((h) => h.closed_at).map((h) => h.id);
+    const raw = { exists: !!cup, cup: cup || { reg_open: false, entry_open: false, join_code: null, drawn_at: null, settings: {} }, players, heats, matches, attempts: await attemptsIn(sql, closed) };
+    state = { stamp, raw, d: derive({ ...raw }), league: null };
+    if (states.size > 20) states.clear();
+    states.set(eventId, state);
+  }
+  state.d.state = state;
+  return state.d;
+}
+const attemptsIn = async (sql, heats) => (heats.length ? sql`SELECT heat_id::text AS heat_id, player_id::text AS player_id, pos, score, ms, finished_at FROM public.live_cup_attempts WHERE heat_id = ANY(${heats}::uuid[]) AND clock_timestamp() IS NOT NULL` : []);
+
+// The League: all closed rounds. Points first, then correct answers, then the time spent on the correct ones.
+async function league(sql, eventId, d) {
+  if (d.state.league) return d.state.league;
+  const levels = Object.fromEntries(STAGES.map((s) => [s, d.settings[s].l]));
+  const rows = await sql`WITH x AS (
+      SELECT a.player_id, (${sql.json(levels)}::jsonb ->> h.stage)::int AS level, (e ->> 's') IS NOT NULL AS tried, (e ->> 'ok')::boolean AS ok, (e ->> 'ms')::int AS ms
+      FROM public.live_cup_attempts a JOIN public.live_cup_heats h ON h.id = a.heat_id CROSS JOIN LATERAL jsonb_array_elements(a.answers) e
+      WHERE h.event_id = ${eventId} AND h.closed_at IS NOT NULL)
+    SELECT player_id::text AS id, level, (count(*) FILTER (WHERE tried))::int AS tried, (count(*) FILTER (WHERE ok))::int AS correct, coalesce(sum(ms) FILTER (WHERE ok), 0)::int AS ms FROM x GROUP BY player_id, level`;
+  const by = new Map();
+  for (const p of d.here) by.set(p.id, { id: p.id, name: p.name, pot: p.pot, points: 0, correct: 0, tried: 0, ms: 0, levels: Object.fromEntries(LEVELS.map((l) => [l, [0, 0]])) });
+  for (const r of rows) {
+    const p = by.get(r.id); if (!p) continue;
+    p.points += r.correct * r.level; p.correct += r.correct; p.tried += r.tried; p.ms += r.ms; p.levels[r.level] = [r.correct, r.tried];
+  }
+  const list = [...by.values()].sort((a, b) => b.points - a.points || b.correct - a.correct || a.ms - b.ms || (a.name < b.name ? -1 : 1));
+  return (d.state.league = list.map((p, i) => ({ rank: i + 1, ...p })));
+}
+
+const rankOf = (attempts, players) => {
+  const at = new Map(attempts.map((a) => [a.player_id, a]));
+  return players.filter((p) => at.has(p.id)).map((p) => ({ id: p.id, name: p.name, pot: p.pot, score: at.get(p.id).score, ms: at.get(p.id).ms })).sort(better);
+};
+// What is played together in a knockout round: the two matches of a year in the round of 32, then one match.
+const unitOf = (stage, slot) => (stage === "r32" ? Math.ceil(slot / 2) : slot);
+const unitsIn = (stage) => (stage === "r32" ? 8 : ROUNDS.includes(stage) ? Number(stage.slice(1)) / 2 : 1);
 
 function derive(d) {
   d.settings = settingsOf(d.cup.settings);
@@ -95,9 +154,10 @@ function derive(d) {
   d.attemptsOf = (h) => (h ? d.attempts.filter((a) => a.heat_id === h.id) : []);
   // Ranking of a closed heat among these players: only those who took part.
   d.ranking = (h, players) => {
-    const at = new Map(d.attemptsOf(h).map((a) => [a.player_id, a]));
-    return players.filter((p) => at.has(p.id)).map((p) => ({ id: p.id, name: p.name, pot: p.pot, score: at.get(p.id).score, ms: at.get(p.id).ms })).sort(better);
+    return rankOf(d.attemptsOf(h), players);
   };
+  d.open = d.heats.find((h) => !h.closed_at) || null;
+  d.unit = (stage, unit) => d.matches.filter((m) => m.stage === stage && m.p2 && unitOf(stage, m.slot) === unit);
   const k = d.settings.size / 8;
   d.pots = [1, 2, 3, 4, 5, 6, 7].map((pot) => {
     const members = field.filter((p) => p.pot === pot), h = d.heat("q", pot);
@@ -115,6 +175,7 @@ function derive(d) {
   d.playoffIn = d.playoffRank.slice(0, d.seats);
   d.round = ROUNDS.filter((r) => d.matches.some((m) => m.stage === r)).pop() || null;
   d.roundMatches = d.round ? d.matches.filter((m) => m.stage === d.round) : [];
+  d.nextUnit = d.round ? Math.min(...d.roundMatches.filter((m) => m.p2 && !m.winner && !d.heat(d.round, unitOf(d.round, m.slot))).map((m) => unitOf(d.round, m.slot)), 99) : 99;
   const final = d.round === "r2" ? d.roundMatches[0] : null;
   d.champion = final?.winner ? d.byId.get(final.winner) : null;
   d.stage = d.champion ? "done" : d.round ? "knockout" : ph ? "playoff" : d.heats.length ? "qualifying" : d.cup.drawn_at ? "pots" : "registration";
@@ -141,44 +202,55 @@ function yearCup(d) {
   }).sort((a, b) => b.points - a.points || b.average - a.average || a.pot - b.pot);
 }
 
-function matchView(d, m, live) {
-  const h = d.heat(m.stage), at = new Map(d.attemptsOf(h).map((a) => [a.player_id, a]));
-  const side = (id) => {
-    if (!id) return null;
-    const p = d.byId.get(id), a = at.get(id);
-    return { id, name: p?.name || "Player", pot: p?.pot || 0, ...(h && (h.closed_at || live) ? { score: a?.score ?? 0, ms: a?.ms ?? 0, started: !!a } : {}), ...(live && a ? { pos: a.pos, done: !!a.finished_at } : {}) };
-  };
-  return { id: m.id, stage: m.stage, slot: m.slot, a: side(m.p1), b: side(m.p2), winner: m.winner, decided: m.decided };
+function matchView(d, m) {
+  const h = d.heat(m.stage, unitOf(m.stage, m.slot)), res = h?.closed_at && h.run?.res?.[m.id];
+  const side = (id, i) => { const p = d.byId.get(id); return id ? { id, name: p?.name || "Player", pot: p?.pot || 0, ...(res ? { score: res[i] } : {}) } : null; };
+  return { id: m.id, stage: m.stage, slot: m.slot, unit: unitOf(m.stage, m.slot), a: side(m.p1, 0), b: side(m.p2, 1), winner: m.winner, decided: m.decided, extras: res?.[2] || 0 };
 }
 
-const heatView = (h) => h && { id: h.id, stage: h.stage, pot: h.pot, count: h.count, seconds: h.seconds, started_at: ms(h.started_at), closes_at: ms(h.closes_at), closed: !!h.closed_at };
+const heatView = (h) => h && { id: h.id, stage: h.stage, pot: h.pot, count: h.count, seconds: h.seconds, closed: !!h.closed_at };
 
-function common(d, live) {
+function common(d) {
   return {
     exists: d.exists, stage: d.stage, reg_open: d.stage === "registration" && d.cup.reg_open, settings: d.settings, seats: d.seats, direct_per_pot: d.settings.size / 8,
     total: d.active.length, arrived: d.here.length, entry_open: d.cup.entry_open, drawn: !!d.cup.drawn_at, round: d.round,
-    matches: d.matches.map((m) => matchView(d, m, live)),
+    matches: d.matches.map((m) => matchView(d, m)),
     champion: d.champion ? { name: d.champion.name, pot: d.champion.pot } : null,
+    league_shown: !!(d.champion && d.cup.settings?.league_shown),
     years: yearCup(d), now: Date.now()
   };
 }
 
 /* ---------------- running a heat ---------------- */
-// Which players a heat is for.
-function eligible(d, h) {
+// Everybody who entered may answer any round; these are the ones the round is decided between.
+function racers(d, h) {
   if (h.stage === "q") return d.pots[h.pot - 1].members;
   if (h.stage === "p") return d.playoffPlayers;
-  return d.matches.filter((m) => m.stage === h.stage && m.p2).flatMap((m) => [m.p1, m.p2]).map((id) => d.byId.get(id)).filter(Boolean);
+  return d.unit(h.stage, h.pot).flatMap((m) => [m.p1, m.p2]).map((id) => d.byId.get(id)).filter(Boolean);
 }
-// Which question set a player gets: the pot's own, or the set of the match (its lower year), or the shared one.
-function setKey(d, h, player) {
-  if (h.stage === "q") return String(h.pot);
-  if (h.stage === "p") return "0";
-  const m = d.matches.find((x) => x.stage === h.stage && (x.p1 === player.id || x.p2 === player.id));
-  return String(m ? matchPot(d, m) : 0);
+const shut = (h, now) => h.run.phase !== "q" || now > h.run.ends + GRACE_MS;
+const finished = (h, now) => (shut(h, now) ? h.run.asked : h.run.asked - 1); // questions whose time is over
+
+// The score of a match after `closed` questions, and its winner once there is one. Extra questions count only until
+// the match is decided. The question still running adds to the live score but never decides.
+export function tally(m, count, by, closed, running = false) {
+  const A = by.get(m.p1) || [], B = by.get(m.p2) || [], right = (list, q) => list.find((x) => x.q === q && x.ok);
+  let a = 0, b = 0, winner = null, decided = null, extras = 0;
+  const add = (q) => { const x = right(A, q), y = right(B, q); if (x) a++; if (y) b++; return [x, y]; };
+  for (let q = 0; q < Math.min(count, closed); q++) add(q);
+  if (closed >= count) {
+    if (a !== b) { winner = a > b ? m.p1 : m.p2; decided = "score"; }
+    else if (!A.length !== !B.length) { winner = A.length ? m.p1 : m.p2; decided = "walkover"; }
+    else if (!A.length) decided = "absent";
+    else for (let q = count; q < closed && !winner; q++) {
+      const [x, y] = add(q); extras++;
+      if (!x !== !y) { winner = x ? m.p1 : m.p2; decided = "extra"; }
+      else if (x && extras >= SPEED_FROM && x.ms !== y.ms) { winner = x.ms < y.ms ? m.p1 : m.p2; decided = "speed"; }
+    }
+  }
+  if (!decided && running) add(closed);
+  return { a, b, winner, decided, extras };
 }
-const matchPot = (d, m) => Math.min(d.byId.get(m.p1)?.pot || 7, d.byId.get(m.p2)?.pot || 7);
-const heatOpen = (h, now) => h && !h.closed_at && now < ms(h.closes_at);
 
 async function bankCounts(sql, eventId) {
   const rows = await sql`SELECT stage, pot, count(*)::int AS n FROM public.live_cup_questions WHERE event_id = ${eventId} GROUP BY stage, pot`;
@@ -186,56 +258,48 @@ async function bankCounts(sql, eventId) {
   for (const r of rows) (out[r.stage] ||= {})[r.pot] = r.n;
   return out;
 }
+// Each question is used once in the whole Cup: everybody has seen it.
+const fresh = (sql, eventId) => sql`NOT EXISTS (SELECT 1 FROM public.live_cup_heats h CROSS JOIN LATERAL jsonb_array_elements(h.sets -> '0') e WHERE h.event_id = ${eventId} AND e ->> 'id' = q.id::text)`;
+const asSet = (rows) => rows.map((r) => ({ id: r.id, q: r.question, o: r.options, c: r.correct, img: r.image_url || null }));
 async function takeSet(sql, eventId, stage, pot, n) {
-  const rows = await sql`SELECT question, options, correct, image_url FROM public.live_cup_questions WHERE event_id = ${eventId} AND stage = ${stage} AND pot = ${pot} ORDER BY position, created_at LIMIT ${n}`;
-  return rows.length === n ? rows.map((r) => ({ q: r.question, o: r.options, c: r.correct, img: r.image_url || null })) : null;
+  const rows = await sql`SELECT q.id::text AS id, q.question, q.options, q.correct, q.image_url FROM public.live_cup_questions q WHERE q.event_id = ${eventId} AND q.stage = ${stage} AND q.pot = ${pot} AND ${fresh(sql, eventId)} ORDER BY q.position, q.created_at LIMIT ${n}`;
+  return rows.length === n ? asSet(rows) : null;
+}
+// An extra question comes from the end of the round's own list, but never one that a later match still needs;
+// then from what earlier rounds left over.
+async function takeExtra(sql, d, eventId, h) {
+  const left = new Set(d.roundMatches.filter((m) => m.p2 && !m.winner && !d.heat(h.stage, unitOf(h.stage, m.slot))).map((m) => unitOf(h.stage, m.slot))).size;
+  const own = await sql`SELECT q.id::text AS id, q.question, q.options, q.correct, q.image_url FROM public.live_cup_questions q WHERE q.event_id = ${eventId} AND q.stage = ${h.stage} AND q.pot = 0 AND ${fresh(sql, eventId)} ORDER BY q.position DESC, q.created_at DESC OFFSET 0 LIMIT ${left * d.settings[h.stage].n + 1}`;
+  if (own.length > left * d.settings[h.stage].n) return asSet(own)[0];
+  for (const stage of STAGES.slice(1, STAGES.indexOf(h.stage)).reverse()) {
+    const [row] = await sql`SELECT q.id::text AS id, q.question, q.options, q.correct, q.image_url FROM public.live_cup_questions q WHERE q.event_id = ${eventId} AND q.stage = ${stage} AND q.pot = 0 AND ${fresh(sql, eventId)} ORDER BY q.position DESC LIMIT 1`;
+    if (row) return asSet([row])[0];
+  }
+  return null;
 }
 
 const stageName = (s) => ({ q: "Qualifying", p: "Play-off", r32: "Round of 32", r16: "Round of 16", r8: "Quarter-finals", r4: "Semi-finals", r2: "Final" })[s];
 
-// Questions whose time has run out while the phone was away count as missed.
-function advance(a, seconds, count, now) {
-  let shown = ms(a.shown_at), pos = a.pos;
-  const answers = [...a.answers], limit = seconds * 1000;
-  while (pos < count && now > shown + limit + GRACE_MS) { answers.push({ s: null, ok: false, ms: limit }); pos++; shown += limit; }
-  return { pos, shown, answers, moved: pos !== a.pos };
-}
-const totals = (answers) => ({ score: answers.filter((x) => x.ok).length, ms: answers.reduce((s, x) => s + x.ms, 0) });
-
-async function readAttempt(sql, h, player) {
-  const [a] = await sql`SELECT heat_id::text AS heat_id, player_id::text AS player_id, plan, pos, shown_at, answers, score, ms, finished_at
-    FROM public.live_cup_attempts WHERE heat_id = ${h.id} AND player_id = ${player.id}`;
-  return a || null;
-}
-// Saves the position only if nobody else moved it first (two taps, two tabs).
-async function saveAttempt(sql, h, a, next, now) {
-  const t = totals(next.answers), done = next.pos >= h.count;
-  const [row] = await sql`UPDATE public.live_cup_attempts SET pos = ${next.pos}, shown_at = ${new Date(next.shown)}, answers = ${sql.json(next.answers)}, score = ${t.score}, ms = ${t.ms},
-      finished_at = ${done ? new Date(now) : null}
-    WHERE heat_id = ${h.id} AND player_id = ${a.player_id} AND pos = ${a.pos} AND finished_at IS NULL
-      AND EXISTS (SELECT 1 FROM public.live_cup_heats x WHERE x.id = ${h.id} AND x.closed_at IS NULL)
-    RETURNING heat_id::text AS heat_id, player_id::text AS player_id, plan, pos, shown_at, answers, score, ms, finished_at`;
-  return row || null;
-}
-async function setOf(sql, h, key) {
-  const [row] = await sql`SELECT coalesce(sets -> ${key}::text, sets -> '0') AS set FROM public.live_cup_heats WHERE id = ${h.id}`;
-  return row?.set || [];
-}
-
-function questionView(h, a, set) {
-  const step = a.plan[a.pos], q = set[step.q];
-  return { i: a.pos, count: h.count, text: q.q, options: step.o.map((o) => q.o[o]), image: q.img, seconds: h.seconds, ends_at: ms(a.shown_at) + h.seconds * 1000 };
-}
-
-async function playView(sql, d, h, player, now) {
-  let a = await readAttempt(sql, h, player);
-  if (!a) return { started: false };
-  if (!a.finished_at && heatOpen(h, now)) {
-    const next = advance(a, h.seconds, h.count, now);
-    if (next.moved) a = (await saveAttempt(sql, h, a, next, now)) || (await readAttempt(sql, h, player));
+const readAnswers = async (sql, h, player) => (await sql`SELECT answers FROM public.live_cup_attempts WHERE heat_id = ${h.id} AND player_id = ${player.id} AND clock_timestamp() IS NOT NULL`)[0]?.answers || [];
+// A heat's questions never change (extra ones are added at the end), so each list is read once.
+const setCache = new Map();
+async function setOf(sql, h) {
+  const at = h.id + ":" + Math.max(h.count, h.run?.asked || 0);
+  if (!setCache.has(at)) {
+    const [row] = await sql`SELECT sets -> '0' AS set FROM public.live_cup_heats WHERE id = ${h.id} AND clock_timestamp() IS NOT NULL`;
+    if (!row?.set) return [];
+    if (setCache.size > 60) setCache.clear();
+    setCache.set(at, row.set);
   }
-  if (a.finished_at || !heatOpen(h, now)) return { started: true, done: true, answered: a.answers.length };
-  return { started: true, done: false, question: questionView(h, a, await setOf(sql, h, setKey(d, h, player))) };
+  return setCache.get(at);
+}
+
+// What everybody may know about the running round. This same object goes out in the live message.
+async function playView(sql, d, h) {
+  const r = h.run, out = { heat: heatView(h), phase: r.phase, v: r.v, i: r.i, asked: r.asked, extra: Math.max(0, r.i - h.count + 1), opens: r.opens, ends: r.ends,
+    who: h.stage === "q" ? { pot: h.pot } : h.stage === "p" ? { playoff: true } : { ids: racers(d, h).map((p) => p.id) } };
+  if (r.phase === "q" || r.phase === "rev") { const q = (await setOf(sql, h))[r.i]; if (q) { out.question = { text: q.q, options: q.o, image: q.img }; if (r.phase === "rev") out.key = q.c; } }
+  return out;
 }
 
 /* ---------------- participant (phone) ---------------- */
@@ -287,7 +351,8 @@ export async function cupGuest({ sql, origin, reply, body, event, guest, method 
       await new Promise((r) => setTimeout(r, 700));
       return fail("wrong_code", "First name, year and code do not match. Check them, or ask the organisers.", 404);
     }
-    if (!player.entered_at && (d.pots[pot - 1].heat?.closed_at || d.heat("p") || d.matches.length)) return fail("too_late", `${POTS[pot]} has already finished qualifying.`);
+    // Latecomers may still join the play-off and the League, but a year that never played cannot start after the play-off.
+    if (!player.entered_at && !d.pots[pot - 1].heat && (d.heat("p") || d.matches.length)) return fail("too_late", `${POTS[pot]} did not play the qualifying.`);
     const other = mine();
     if (other && other.id !== player.id && other.entered_at) return fail("phone_busy", "This phone already plays for another competitor.");
     await sql.begin(async (tx) => {
@@ -295,33 +360,27 @@ export async function cupGuest({ sql, origin, reply, body, event, guest, method 
       if (other && other.id !== player.id) await tx`UPDATE public.live_cup_players SET guest_id = NULL WHERE id = ${other.id}`;
       await tx`UPDATE public.live_cup_players SET guest_id = ${guest.id}, entered_at = coalesce(entered_at, now()), code_fails = 0 WHERE id = ${player.id}`;
     });
-  } else if (method === "POST" && (action === "cup_start" || action === "cup_answer")) {
-    const player = mine(), h = d.heats.find((x) => x.id === String(body.heat || ""));
-    if (!player || !h || !eligible(d, h).some((p) => p.id === player.id)) return fail("not_yours", "This round is not for you.", 403);
-    if (!heatOpen(h, now)) return fail("closed", "This round has finished.");
-    if (action === "cup_start") {
-      const set = await setOf(sql, h, setKey(d, h, player));
-      const plan = shuffled(h.count).map((q) => ({ q, o: shuffled(set[q].o.length) }));
-      await sql`INSERT INTO public.live_cup_attempts (heat_id, player_id, plan, shown_at) VALUES (${h.id}, ${player.id}, ${sql.json(plan)}, ${new Date()}) ON CONFLICT DO NOTHING`;
-    } else {
-      const a = await readAttempt(sql, h, player);
-      if (!a) return fail("not_started", "Press Start first.");
-      const next = advance(a, h.seconds, h.count, now);
-      // Out of time, or already answered from another tab: the answer is not counted, the next question is shown.
-      if (!a.finished_at && !next.moved && Number(body.i) === a.pos) {
-        const step = a.plan[a.pos], set = await setOf(sql, h, setKey(d, h, player)), chosen = step.o[Number(body.selected)];
-        if (chosen === undefined) return fail("choose", "Choose an answer.", 400);
-        next.answers.push({ s: chosen, ok: chosen === set[step.q].c, ms: Math.min(h.seconds * 1000, Math.max(0, now - ms(a.shown_at))) });
-        next.pos++; next.shown = now; next.moved = true;
-      }
-      if (!a.finished_at && next.moved) await saveAttempt(sql, h, a, next, now);
-    }
-    // Only this player's next question: nothing else on the phone changed.
-    return reply({ ok: true, play: { heat: heatView(h), ...(await playView(sql, d, h, player, Date.now())) }, now: Date.now() }, 200, origin);
+  } else if (method === "POST" && action === "cup_answer") {
+    const player = mine(), h = d.open, i = Number(body.i);
+    if (!player?.entered_at || !h || h.id !== String(body.heat || "")) return fail("closed", "This round has finished.");
+    const { phase, i: at, opens, ends } = h.run;
+    if (phase !== "q" || i !== at || now > ends + GRACE_MS) return fail("late", "Time is over for this question.");
+    if (now < opens) return fail("early", "The question is not open yet.");
+    const q = (await setOf(sql, h))[i], s = Number(body.selected);
+    if (body.selected === null || !Number.isInteger(s) || !q?.o[s]) return fail("choose", "Choose an answer.", 400);
+    const ok = s === q.c, time = Math.min(h.seconds * 1000, now - opens), entry = [{ q: i, s, ok, ms: time }];
+    // One row per player; the same question is never added twice, and only while it is the open one.
+    const [saved] = await sql`INSERT INTO public.live_cup_attempts AS a (heat_id, player_id, plan, pos, answers, score, ms)
+      SELECT ${h.id}, ${player.id}, '[]'::jsonb, 1, ${sql.json(entry)}::jsonb, ${ok ? 1 : 0}, ${ok ? time : 0} FROM public.live_cup_heats x WHERE x.id = ${h.id} AND x.closed_at IS NULL AND (x.sets -> 'run' ->> 'i')::int = ${i} AND x.sets -> 'run' ->> 'phase' = 'q'
+      ON CONFLICT (heat_id, player_id) DO UPDATE SET answers = a.answers || excluded.answers, score = a.score + excluded.score, ms = a.ms + excluded.ms, pos = a.pos + 1
+        WHERE NOT a.answers @> ${sql.json([{ q: i }])}::jsonb RETURNING answers`;
+    const mineNow = (saved?.answers || (await readAnswers(sql, h, player))).find((x) => x.q === i);
+    if (!mineNow) return fail("late", "Time is over for this question.");
+    return reply({ ok: true, saved: { heat: h.id, i, s: mineNow.s, ms: mineNow.ms }, now: Date.now() }, 200, origin);
   } else if (method === "POST") return fail("unsupported_action", "Unknown action.", 400);
 
   if (method === "POST") d = await load(sql, event.id);
-  const player = mine(), out = common(d, false);
+  const player = mine(), out = common(d);
   out.pots = d.pots.map((p) => ({ pot: p.pot, players: p.members.length, closed: !!p.heat?.closed_at }));
   out.me = null; out.play = null; out.review = null;
   if (player) {
@@ -334,69 +393,119 @@ export async function cupGuest({ sql, origin, reply, body, event, guest, method 
     };
     out.pot_rank = pot.rank.slice(0, 10).map(({ id, name, score, ms: t }) => ({ id, name, score, ms: t }));
     out.pot_count = pot.heat?.count || 0;
-    const h = d.heats.find((x) => heatOpen(x, now) && eligible(d, x).some((p) => p.id === player.id));
-    if (h) out.play = { heat: heatView(h), ...(await playView(sql, d, h, player, now)) };
-    // Their latest finished round, with the right answers, once it is closed for everyone.
+    const h = player.entered_at && d.open;
+    if (h) out.play = { ...(await playView(sql, d, h)), mine: Object.fromEntries((await readAnswers(sql, h, player)).map((x) => [x.q, x.s])) };
+    // Their latest finished round, with the right answers.
     const last = !h && [...d.heats].reverse().find((x) => x.closed_at && d.attemptsOf(x).some((a) => a.player_id === player.id));
     if (last) {
-      const a = await readAttempt(sql, last, player), set = await setOf(sql, last, setKey(d, last, player));
-      out.review = { stage: last.stage, score: a.score, count: last.count, ms: a.ms,
-        items: a.plan.map((step, i) => { const q = set[step.q], x = a.answers[i]; return { text: q.q, image: q.img, yours: x && x.s !== null ? q.o[x.s] : null, right: q.o[q.c], ok: !!x?.ok }; }) };
+      const own = new Map((await readAnswers(sql, last, player)).map((x) => [x.q, x])), items = (await setOf(sql, last)).slice(0, last.run?.asked || last.count);
+      out.review = { stage: last.stage, score: [...own.values()].filter((x) => x.ok).length, count: items.length,
+        items: items.map((q, i) => { const x = own.get(i); return { text: q.q, image: q.img, yours: x ? q.o[x.s] : null, right: q.o[q.c], ok: !!x?.ok }; }) };
     }
   }
+  if (out.league_shown) { const all = await league(sql, event.id, d); out.league = { players: all.length, top: all.slice(0, 10).map(({ id, rank, name, pot, points, correct, tried }) => ({ id, rank, name, pot, points, correct, tried })), me: (player && all.find((r) => r.id === player.id)) || null }; }
   return reply({ ok: true, cup: out, now: Date.now() }, 200, origin);
 }
 
 /* ---------------- host ---------------- */
-function adminView(d, bank, ready = true) {
-  const now = Date.now(), k = d.settings.size / 8;
-  const live = d.heats.filter((h) => !h.closed_at);
-  const directIds = new Set(d.direct.map((p) => p.id)), inIds = new Set(d.playoffIn.map((p) => p.id));
-  const progress = (h, players) => {
-    const at = new Map(d.attemptsOf(h).map((a) => [a.player_id, a]));
-    return players.map((p) => { const a = at.get(p.id); return { id: p.id, name: p.name, pot: p.pot, started: !!a, pos: a?.pos || 0, score: a?.score || 0, ms: a?.ms || 0, done: !!a?.finished_at }; })
-      .sort((a, b) => Number(b.started) - Number(a.started) || better(a, b));
-  };
+// The running round as the big screen shows it. The key travels only for the review.
+async function showView(sql, d, eventId) {
+  const h = d.open; if (!h) return null;
+  const now = Date.now(), r = h.run, out = await playView(sql, d, h), closed = finished(h, now), over = shut(h, now), ko = ROUNDS.includes(h.stage);
+  const race = racers(d, h), ids = race.map((p) => p.id);
+  const [live] = await sql`SELECT clock_timestamp() AS at,
+      (SELECT jsonb_object_agg(k, n) FROM (SELECT e ->> 's' AS k, count(*)::int AS n FROM public.live_cup_attempts a CROSS JOIN LATERAL jsonb_array_elements(a.answers) e WHERE a.heat_id = ${h.id} AND (e ->> 'q')::int = ${r.i} GROUP BY 1) x) AS counts,
+      (SELECT count(*)::int FROM public.live_cup_attempts a WHERE a.heat_id = ${h.id} AND a.player_id = ANY(${ids}::uuid[]) AND a.answers @> ${sql.json([{ q: r.i }])}::jsonb) AS racers,
+      (SELECT jsonb_object_agg(a.player_id::text, a.answers) FROM public.live_cup_attempts a WHERE a.heat_id = ${h.id} AND a.player_id = ANY(${ko ? ids : []}::uuid[])) AS answers`;
+  const counts = (out.question?.options || []).map((_, i) => live.counts?.[i] || 0);
+  Object.assign(out, { over, players: race.map((p) => ({ id: p.id, name: p.name, pot: p.pot })), everyone: d.here.length, answered: counts.reduce((a, b) => a + b, 0), racers_answered: live.racers, counts: over ? counts : null, grace: GRACE_MS });
+  if (ko) {
+    const by = new Map(Object.entries(live.answers || {})), seed = seeds(d);
+    out.matches = d.unit(h.stage, h.pot).map((m) => {
+      const t = tally(m, h.count, by, closed, !over), v = matchView(d, m), sent = (id) => r.phase === "q" && (by.get(id) || []).some((x) => x.q === r.i);
+      if (closed >= h.count && t.decided === "absent") { t.winner = first(seed, m); t.decided = "seed"; }
+      return { ...v, a: { ...v.a, score: t.a, sent: sent(m.p1) }, b: { ...v.b, score: t.b, sent: sent(m.p2) }, winner: t.winner, decided: t.decided, extras: t.extras };
+    });
+    out.drawn = closed >= h.count ? out.matches.filter((m) => !m.winner).length : 0;
+    if (out.drawn && over && r.phase === "q") { out.next_extra = r.asked - h.count + 1; out.spare = !!(await takeExtra(sql, d, eventId, h)); }
+    if (r.phase === "rank") for (const m of out.matches) if (!m.winner) { m.winner = first(seed, m.a.id, m.b.id); m.decided = "seed"; }
+  } else if (r.phase === "rank") out.rank = rankOf(await attemptsIn(sql, [h.id]), race);
+  return out;
+}
+const first = (seed, m, other) => { const [a, b] = other ? [m, other] : [m.p1, m.p2]; return (seed.get(a) ?? 9999) <= (seed.get(b) ?? 9999) ? a : b; };
+
+function adminView(d, bank, on) {
+  const k = d.settings.size / 8, directIds = new Set(d.direct.map((p) => p.id)), inIds = new Set(d.playoffIn.map((p) => p.id));
   return {
-    ...common(d, true), ready, bank, registration_open: d.cup.reg_open, join_code: d.cup.join_code,
+    ...common(d), bank, on, registration_open: d.cup.reg_open, join_code: d.cup.join_code,
     pots: d.pots.map((p) => ({ pot: p.pot, players: p.members.length, names: p.members.map((m) => m.name), arrived: p.members.filter((m) => m.entered_at).length, here: p.members.map((m) => !!m.entered_at), heat: heatView(p.heat),
-      rank: p.heat?.closed_at ? p.rank.map((r) => ({ ...r, direct: directIds.has(r.id) })) : p.heat ? progress(p.heat, p.members) : [] })),
+      rank: p.rank.map((r) => ({ ...r, direct: directIds.has(r.id) })) })),
     players: d.active.map((p) => ({ id: p.id, name: p.name, pot: p.pot, code: p.code, registered_at: ms(p.registered_at), entered_at: ms(p.entered_at) })),
     qualified: d.qualified,
-    playoff: { heat: heatView(d.heat("p")), players: d.playoffPlayers.length,
-      rank: d.heat("p") ? (d.heat("p").closed_at ? d.playoffRank.map((r) => ({ ...r, direct: inIds.has(r.id) })) : progress(d.heat("p"), d.playoffPlayers)) : [] },
-    round_heat: d.round ? heatView(d.heat(d.round)) : null,
+    playoff: { heat: heatView(d.heat("p")), players: d.playoffPlayers.length, rank: d.playoffRank.map((r) => ({ ...r, direct: inIds.has(r.id) })) },
+    next_unit: d.nextUnit < 99 ? d.nextUnit : null, round_heats: d.round ? d.heats.filter((h) => h.stage === d.round).map(heatView) : [],
     round_done: !!d.round && d.roundMatches.every((m) => m.winner),
-    live: live.map((h) => { const all = eligible(d, h), at = d.attemptsOf(h); return { ...heatView(h), players: all.length, started: at.length, finished: at.filter((a) => a.finished_at).length, over: now >= ms(h.closes_at) }; }),
+    units: Object.fromEntries(ROUNDS.map((s) => [s, unitsIn(s)])),
     k
   };
 }
 
-async function notify(env, eventId) {
+async function notify(env, eventId, play = null) {
   if (!env.HALL_LIVE) return;
   try {
     const stub = env.HALL_LIVE.get(env.HALL_LIVE.idFromName("event-" + eventId));
-    await stub.fetch("https://hall-live/broadcast", { method: "POST", body: JSON.stringify({ kind: "cup" }) });
+    await stub.fetch("https://hall-live/broadcast", { method: "POST", body: JSON.stringify({ kind: "cup", play }) });
   } catch (error) { console.error("cup broadcast failed", error?.message); }
 }
 
 async function closeHeat(sql, d, h) {
   await sql.begin(async (tx) => {
-    const rows = await tx`UPDATE public.live_cup_heats SET closed_at = now() WHERE id = ${h.id} AND closed_at IS NULL RETURNING id`;
-    if (!rows.length) return; // closed at the same moment from another host screen
-    // Questions never reached count as missed with their full time, so an unfinished paper cannot win on speed.
-    await tx`UPDATE public.live_cup_attempts SET ms = ms + (${h.count}::int - pos) * ${h.seconds * 1000}::int, finished_at = now() WHERE heat_id = ${h.id} AND finished_at IS NULL`;
-    if (!ROUNDS.includes(h.stage)) return;
-    const at = new Map((await tx`SELECT player_id::text AS player_id, score, ms FROM public.live_cup_attempts WHERE heat_id = ${h.id}`).map((a) => [a.player_id, a]));
-    const seed = seeds(d);
-    for (const m of d.matches.filter((x) => x.stage === h.stage && x.p2 && !x.winner)) {
-      const a = at.get(m.p1), b = at.get(m.p2);
-      const bySeed = (seed.get(m.p1) ?? 9999) <= (seed.get(m.p2) ?? 9999) ? m.p1 : m.p2;
-      const [winner, decided] = !a && !b ? [bySeed, "seed"] : !b ? [m.p1, "walkover"] : !a ? [m.p2, "walkover"]
-        : a.score !== b.score ? [a.score > b.score ? m.p1 : m.p2, "score"] : a.ms !== b.ms ? [a.ms < b.ms ? m.p1 : m.p2, "time"] : [bySeed, "seed"];
-      await tx`UPDATE public.live_cup_matches SET winner = ${winner}, decided = ${decided} WHERE id = ${m.id}`;
+    const res = {}, won = [];
+    if (ROUNDS.includes(h.stage)) {
+      const seed = seeds(d), by = new Map((await tx`SELECT player_id::text AS id, answers FROM public.live_cup_attempts WHERE heat_id = ${h.id}`).map((a) => [a.id, a.answers]));
+      for (const m of d.unit(h.stage, h.pot)) {
+        const t = tally(m, h.count, by, h.run.asked);
+        res[m.id] = [t.a, t.b, t.extras];
+        won.push([m.id, t.winner || first(seed, m), t.winner ? t.decided : "seed"]);
+      }
     }
+    const rows = await tx`UPDATE public.live_cup_heats SET closed_at = now(), sets = jsonb_set(sets, '{run}', ${tx.json({ ...h.run, v: h.run.v + 1, phase: "done", res })}::jsonb) WHERE id = ${h.id} AND closed_at IS NULL RETURNING id`;
+    if (!rows.length) return; // closed at the same moment from another host screen
+    await tx`UPDATE public.live_cup_attempts SET finished_at = now() WHERE heat_id = ${h.id} AND finished_at IS NULL`;
+    for (const [id, winner, decided] of won) await tx`UPDATE public.live_cup_matches SET winner = ${winner}, decided = ${decided} WHERE id = ${id} AND winner IS NULL`;
   });
+}
+
+// One step of the show. `v` is the step the host's screen was showing, so a double click never skips a question.
+async function step(sql, d, eventId, h, what, force) {
+  const r = h.run, now = Date.now(), over = shut(h, now), ko = ROUNDS.includes(h.stage), last = r.asked >= h.count, no = (code, message) => ({ code, message });
+  const open = (i) => ({ phase: "q", i, asked: i + 1, opens: now + LEAD_MS, ends: now + LEAD_MS + h.seconds * 1000 });
+  let to = null, extra = null;
+  if (r.phase === "q" && !over && what !== "stop") return no("still_open", "This question is still open.");
+  const drawn = async () => {
+    const by = new Map((await sql`SELECT player_id::text AS id, answers FROM public.live_cup_attempts WHERE heat_id = ${h.id} AND clock_timestamp() IS NOT NULL`).map((a) => [a.id, a.answers]));
+    return d.unit(h.stage, h.pot).some((m) => !tally(m, h.count, by, r.asked).decided);
+  };
+  if (what === "stop") { if (r.phase !== "q" || over) return null; to = { ends: Math.min(r.ends, Math.max(now, r.opens)) }; }
+  else if (what === "next") {
+    if (r.phase === "ready") to = open(0);
+    else if (r.phase === "q" && !last) to = open(r.asked);
+    else if (r.phase === "rev" && r.i + 1 < r.asked) to = { i: r.i + 1 };
+    else return no("last", "That was the last question.");
+  } else if (what === "back") { if (r.phase !== "rev" || !r.i) return null; to = { i: r.i - 1 }; }
+  else if (!last) return no("not_yet", "Play all the questions first.");
+  else if (what === "extra") {
+    if (!ko || r.phase !== "q" || !(await drawn())) return no("no_draw", "No match is level.");
+    extra = await takeExtra(sql, d, eventId, h);
+    if (!extra) return no("no_spare", "There is no spare question left for this round. Add one in the Questions tab.");
+    to = open(r.asked);
+  } else if (what === "review" || what === "rank") {
+    if (ko && !force && (await drawn())) return no("draw", "A match is still level: play an extra question.");
+    to = what === "review" ? { phase: "rev", i: 0 } : { phase: "rank" };
+  } else return no("unsupported_action", "Unknown step.");
+  const run = { ...r, ...to, v: r.v + 1 };
+  await sql`UPDATE public.live_cup_heats SET sets = jsonb_set(jsonb_set(sets, '{0}', (sets -> '0') || ${sql.json(extra ? [extra] : [])}::jsonb), '{run}', ${sql.json(run)}::jsonb) WHERE id = ${h.id} AND closed_at IS NULL AND (sets -> 'run' ->> 'v')::int = ${r.v}`;
+  return null;
 }
 
 function readQuestion(raw) {
@@ -428,6 +537,7 @@ export async function cupAdmin({ sql, env, origin, reply, body, event, method, u
       d = await load(sql, event.id);
     }
   }
+  if (method === "GET" && url.searchParams.get("cup") === "league") return reply({ league: await league(sql, event.id, d) }, 200, origin);
 
   if (method === "GET" && url.searchParams.get("cup") === "questions") {
     const questions = await sql`SELECT id::text AS id, stage, pot, position, question, options, correct, image_url FROM public.live_cup_questions WHERE event_id = ${event.id} ORDER BY stage, pot, position, created_at`;
@@ -442,7 +552,11 @@ export async function cupAdmin({ sql, env, origin, reply, body, event, method, u
       await sql`INSERT INTO public.live_cups (event_id, reg_open, entry_open) VALUES (${event.id}, false, ${!!body.open}) ON CONFLICT (event_id) DO UPDATE SET entry_open = excluded.entry_open, updated_at = now()`;
     } else if (action === "cup_settings") {
       if (d.heats.some((h) => h.stage !== "q") || d.matches.length) { if (settingsOf(body.settings).size !== d.settings.size) return fail("running", "The bracket size cannot change after the play-off has started."); }
-      await sql`INSERT INTO public.live_cups (event_id, reg_open, settings) VALUES (${event.id}, false, ${sql.json(settingsOf(body.settings))}) ON CONFLICT (event_id) DO UPDATE SET settings = excluded.settings, updated_at = now()`;
+      await sql`INSERT INTO public.live_cups (event_id, reg_open, settings) VALUES (${event.id}, false, ${sql.json({ ...settingsOf(body.settings), ...(d.cup.settings?.league_shown ? { league_shown: true } : {}) })}) ON CONFLICT (event_id) DO UPDATE SET settings = excluded.settings, updated_at = now()`;
+    } else if (action === "cup_league") {
+      // The League stays secret until the Cup has its champion.
+      if (!d.champion) return fail("not_yet", "The League is revealed after the final.");
+      await sql`UPDATE public.live_cups SET settings = settings || ${sql.json({ league_shown: !!body.show })}, updated_at = now() WHERE event_id = ${event.id}`;
     } else if (action === "cup_draw_pots") {
       if (d.cup.drawn_at) return fail("drawn", "The draw is already done.");
       if (d.here.length < 2) return fail("few", "At least 2 players must enter with their code first.");
@@ -492,77 +606,71 @@ export async function cupAdmin({ sql, env, origin, reply, body, event, method, u
       const stage = String(body.stage || ""), cfg = d.settings[stage];
       if (!STAGES.includes(stage)) return fail("invalid_stage", "Choose a stage.", 400);
       if (!d.cup.drawn_at) return fail("not_drawn", "Make the draw first.");
-      let runs = [];
+      // Everybody answers every round, so only one can be on.
+      if (d.heats.some((h) => !h.closed_at)) return fail("running", "Show the results of the current round first.");
+      let unit = 0, pots = [0];
       if (stage === "q") {
-        const wanted = Array.isArray(body.pots) ? body.pots.map(Number) : [];
-        const pots = d.used.filter((p) => wanted.includes(p.pot) && !p.heat);
-        if (!pots.length) return fail("no_pot", "This pot has already played, or has no players.");
-        runs = pots.map((p) => ({ pot: p.pot, need: [p.pot] }));
+        const wanted = Array.isArray(body.pots) ? body.pots.map(Number) : [], pot = d.used.find((p) => wanted.includes(p.pot) && !p.heat);
+        if (!pot) return fail("no_pot", "This pot has already played, or has no players.");
+        unit = pot.pot; pots = [unit];
       } else if (stage === "p") {
         if (!d.qualified) return fail("not_yet", "Finish qualifying in every pot first.");
         if (d.heat("p") || d.matches.length) return fail("done", "The play-off has already been played.");
         if (!d.seats || !d.playoffPlayers.length) return fail("not_needed", "There are no seats or players for a play-off.");
-        runs = [{ pot: 0, need: [0] }];
       } else {
         if (stage !== d.round) return fail("not_drawn", "Draw this round first.");
-        if (d.heat(stage)) return fail("done", "This round has already been played.");
-        const real = d.roundMatches.filter((m) => m.p2);
-        runs = [{ pot: 0, need: [...new Set(real.map((m) => matchPot(d, m)))], shared: true }];
+        unit = Number(body.unit) || d.nextUnit;
+        if (!d.unit(stage, unit).some((m) => !m.winner) || d.heat(stage, unit)) return fail("done", "This match has already been played.");
+        // A year with its own questions for this round uses them first.
+        if (["r32", "r16"].includes(stage) && GROUPS[unit - 1]) pots = [GROUPS[unit - 1], 0];
       }
-      const ready = [];
-      for (const run of runs) {
-        const sets = {};
-        for (const pot of run.need) {
-          // A knockout match uses its year's own questions when there are enough, otherwise the shared ones.
-          const own = await takeSet(sql, event.id, stage, pot, cfg.n);
-          const set = own || (run.shared ? await takeSet(sql, event.id, stage, 0, cfg.n) : null);
-          if (!set) return fail("few_questions", `${stageName(stage)}${stage === "q" ? " · " + POTS[pot] : ""} needs ${cfg.n} questions. Add them in the Questions tab, or ask fewer in Settings.`);
-          sets[pot] = set;
-        }
-        ready.push({ pot: run.pot, sets });
-      }
-      const closes = new Date(Date.now() + cfg.n * cfg.s * 1000 + JOIN_MS);
-      await sql.begin(async (tx) => {
-        for (const r of ready) await tx`INSERT INTO public.live_cup_heats (event_id, stage, pot, count, seconds, sets, closes_at) VALUES (${event.id}, ${stage}, ${r.pot}, ${cfg.n}, ${cfg.s}, ${tx.json(r.sets)}, ${closes}) ON CONFLICT DO NOTHING`;
-      });
+      let set = null;
+      for (const pot of pots) set ||= await takeSet(sql, event.id, stage, pot, cfg.n);
+      if (!set) return fail("few_questions", `${stageName(stage)}${stage === "q" ? " · " + POTS[unit] : ""} needs ${cfg.n} new questions${ROUNDS.includes(stage) ? " for every match" : ""}. Add them in the Questions tab, or ask fewer in Settings.`);
+      const run = { v: 1, phase: "ready", i: 0, asked: 0, opens: 0, ends: 0 };
+      await sql`INSERT INTO public.live_cup_heats (event_id, stage, pot, count, seconds, sets, closes_at) VALUES (${event.id}, ${stage}, ${unit}, ${cfg.n}, ${cfg.s}, ${sql.json({ 0: set, run })}, now() + interval '1 day') ON CONFLICT DO NOTHING`;
+    } else if (action === "cup_step") {
+      const h = d.open;
+      if (!h || h.id !== String(body.heat || "")) return fail("closed", "This round is already closed.");
+      if (Number(body.v) === h.run.v) { const no = await step(sql, d, event.id, h, String(body.to || ""), !!body.force); if (no) return fail(no.code, no.message); }
     } else if (action === "cup_close_heat") {
-      const list = d.heats.filter((h) => !h.closed_at && (body.heat ? h.id === body.heat : true));
-      if (!list.length) return fail("closed", "This round is already closed.");
-      for (const h of list) await closeHeat(sql, d, h);
+      const h = d.open;
+      if (!h) return fail("closed", "This round is already closed.");
+      if (h.run.phase !== "rank") return fail("not_yet", "Show the result first.");
+      await closeHeat(sql, d, h);
     } else if (action === "cup_draw_round") {
-      let entrants;
+      let stage, list;
       if (!d.round) {
         if (!d.qualified) return fail("not_yet", "Finish qualifying in every pot first.");
         const ph = d.heat("p");
         if (ph && !ph.closed_at) return fail("not_yet", "Close the play-off first.");
         if (!ph && d.seats && d.playoffPlayers.length && !body.skip_playoff) return fail("playoff_first", "Play the play-off first.");
-        entrants = [...d.direct, ...d.playoffIn];
+        if (d.direct.length + d.playoffIn.length < 2) return fail("few", "At least 2 qualified players are needed.");
+        stage = "r" + d.settings.size;
+        list = firstRound(d.pots.reduce((all, p) => ({ ...all, [p.pot]: p.direct.map((r) => r.id) }), {}), d.playoffIn.map((p) => p.id), d.settings.size / 8);
       } else {
         if (d.round === "r2") return fail("done", "The final is the last match.");
         if (!d.roundMatches.every((m) => m.winner)) return fail("not_yet", "Finish this round first.");
-        entrants = d.roundMatches.map((m) => d.byId.get(m.winner));
+        stage = ROUNDS[ROUNDS.indexOf(d.round) + 1]; list = nextRound(d.roundMatches);
       }
-      if (entrants.length < 2) return fail("few", "At least 2 qualified players are needed.");
-      const seed = seeds(d), stage = roundFor(entrants.length);
-      const pairs = pairUp(entrants.map((p) => ({ id: p.id, pot: p.pot, seed: seed.get(p.id) ?? 9999 })));
       await sql.begin(async (tx) => {
-        for (const [i, [a, b]] of pairs.entries()) await tx`INSERT INTO public.live_cup_matches (event_id, stage, slot, p1, p2, winner, decided) VALUES (${event.id}, ${stage}, ${i + 1}, ${a.id}, ${b ? b.id : null}, ${b ? null : a.id}, ${b ? null : "bye"})`;
+        for (const m of list) await tx`INSERT INTO public.live_cup_matches (event_id, stage, slot, p1, p2, winner, decided) VALUES (${event.id}, ${stage}, ${m.slot}, ${m.p1}, ${m.p2}, ${m.p2 ? null : m.p1}, ${m.p2 ? null : "bye"})`;
       });
     } else if (action === "cup_set_winner") {
       // The host decides a match, e.g. after a phone failure. Only in the current round, once it was played.
       const m = d.roundMatches.find((x) => x.id === String(body.match_id || ""));
       if (!m || !m.p2 || ![m.p1, m.p2].includes(String(body.winner || ""))) return fail("no_match", "This match cannot be changed.", 404);
-      if (!d.heat(d.round)?.closed_at) return fail("not_yet", "Close the round first.");
+      if (!d.heat(d.round, unitOf(d.round, m.slot))?.closed_at) return fail("not_yet", "Close the round first.");
       await sql`UPDATE public.live_cup_matches SET winner = ${body.winner}, decided = 'host' WHERE id = ${m.id}`;
     } else if (action === "cup_replay") {
-      // Plays the latest stage again (e.g. the internet failed). Only its answers are deleted.
+      // Plays a round of the current stage again (e.g. the internet failed). Only its answers are deleted.
       const h = d.heats.find((x) => x.id === String(body.heat || ""));
       if (!h) return fail("no_heat", "This round no longer exists.", 404);
       const later = h.stage === "q" ? d.heat("p") || d.matches.length : h.stage === "p" ? d.matches.length : h.stage !== d.round;
       if (later) return fail("later", "The next stage has already been drawn, so this one cannot be replayed.");
       await sql.begin(async (tx) => {
         await tx`DELETE FROM public.live_cup_heats WHERE id = ${h.id}`;
-        if (ROUNDS.includes(h.stage)) await tx`UPDATE public.live_cup_matches SET winner = NULL, decided = NULL WHERE event_id = ${event.id} AND stage = ${h.stage} AND p2 IS NOT NULL`;
+        if (ROUNDS.includes(h.stage)) await tx`UPDATE public.live_cup_matches SET winner = NULL, decided = NULL WHERE event_id = ${event.id} AND id = ANY(${d.unit(h.stage, h.pot).map((m) => m.id)}::uuid[])`;
       });
     } else if (action === "cup_reset") {
       // Back to registration: results and draws are deleted; the players, their codes and the questions stay.
@@ -570,12 +678,12 @@ export async function cupAdmin({ sql, env, origin, reply, body, event, method, u
       await sql.begin(async (tx) => {
         await tx`DELETE FROM public.live_cup_matches WHERE event_id = ${event.id}`;
         await tx`DELETE FROM public.live_cup_heats WHERE event_id = ${event.id}`;
-        await tx`UPDATE public.live_cups SET drawn_at = NULL, reg_open = true, entry_open = false, updated_at = now() WHERE event_id = ${event.id}`;
+        await tx`UPDATE public.live_cups SET drawn_at = NULL, reg_open = true, entry_open = false, settings = settings - 'league_shown', updated_at = now() WHERE event_id = ${event.id}`;
         await tx`UPDATE public.live_cup_players SET entered_at = NULL WHERE event_id = ${event.id}`;
       });
     } else return fail("unsupported_action", "Unknown action.", 400);
-    if (!/question/.test(action)) await notify(env, event.id);
     d = await load(sql, event.id);
+    if (!/question/.test(action)) await notify(env, event.id, d.open ? await playView(sql, d, d.open) : null);
   }
-  return reply({ ok: true, cup: adminView(d, await bankCounts(sql, event.id)), now: Date.now() }, 200, origin);
+  return reply({ ok: true, cup: adminView(d, await bankCounts(sql, event.id), await showView(sql, d, event.id)), now: Date.now() }, 200, origin);
 }
