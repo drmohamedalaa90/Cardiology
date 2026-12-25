@@ -8,6 +8,7 @@ import { DurableObject } from "cloudflare:workers";
 import { SignJWT, jwtVerify } from "jose";
 import { gameGuest, gameAdmin } from "./live-game.js";
 import { ecgGuest, ecgAdmin } from "./live-ecg.js";
+import { cupGuest, cupAdmin } from "./live-cup.js";
 
 const MODULE_RE = /^basic-special-[a-z0-9-]{20,80}$/;
 // Live channels: a special course, or a public live event ("event-<uuid>").
@@ -349,6 +350,11 @@ export class HallLive extends DurableObject {
         for (const ws of this.ctx.getWebSockets()) { try { ws.send(text); } catch {} }
         return new Response("ok");
       }
+      if (message.kind === "cup") {
+        // Cardio Rescue Cup: only a nudge, each phone then asks for its own state.
+        for (const ws of this.ctx.getWebSockets()) { try { ws.send(JSON.stringify({ kind: "cup", now: Date.now() })); } catch {} }
+        return new Response("ok");
+      }
       const state = { kind: "state", poll: message.poll ?? null };
       await this.ctx.storage.put("last", state);
       if (message.kind === "count") {
@@ -482,6 +488,8 @@ export async function handleEventPublic({ request, url, sql, env, origin, reply 
     return gameGuest({ sql, env, origin, reply, body, event, guest, method: request.method });
   if ((request.method === "GET" && url.searchParams.get("ecg")) || String(body.action || "").startsWith("ecg_"))
     return ecgGuest({ sql, origin, reply, body, event, guest, method: request.method });
+  if ((request.method === "GET" && url.searchParams.get("cup")) || String(body.action || "").startsWith("cup_"))
+    return cupGuest({ sql, origin, reply, body, event, guest, method: request.method });
   if (request.method === "POST" && !["answer", "ticket"].includes(body.action)) return reply({ error: "unsupported_action" }, 400, origin);
   if (request.method === "GET" || body.action === "answer") await checkIn(sql, event, guest.id);
   return livePollCore({ request, url, sql, env, origin, reply, body, moduleId: "event-" + event.id, admin: false, userId: guest.id,
@@ -586,6 +594,8 @@ export async function handleEventAdmin({ request, url, sql, env, origin, reply, 
     return gameAdmin({ sql, env, origin, reply, body, event, method: request.method });
   if ((request.method === "GET" && url.searchParams.get("ecg")) || String(body.action || "").startsWith("ecg_"))
     return ecgAdmin({ sql, origin, reply, body, event, method: request.method });
+  if ((request.method === "GET" && url.searchParams.get("cup")) || String(body.action || "").startsWith("cup_"))
+    return cupAdmin({ sql, env, origin, reply, body, event, method: request.method, url });
   const [{ guests }] = await sql`SELECT count(*)::int AS guests FROM public.live_event_guests g WHERE g.event_id = ${event.id} AND (to_jsonb(g) ->> 'banned_at') IS NULL`;
   return livePollCore({ request, url, sql, env, origin, reply, body, moduleId: "event-" + event.id, admin: true, userId: String(links[0].profile_id),
     sessions: async () => eventSessions(), extra: { event: publicEvent(event), guests } });
