@@ -1,8 +1,8 @@
 // Public live event page: guests join with their name (no ACL account, no login page).
-import { startLive } from "./acl-live-core.js?v=20261225a";
-import { createGameGuest } from "./acl-live-game.js?v=20261225a";
-import { createEcgGuest } from "./acl-live-ecg.js?v=20261225a";
-import { createCupGuest } from "./acl-live-cup.js?v=20261225a";
+import { startLive } from "./acl-live-core.js?v=20261225b";
+import { createGameGuest } from "./acl-live-game.js?v=20261225b";
+import { createEcgGuest } from "./acl-live-ecg.js?v=20261225b";
+import { createCupGuest } from "./acl-live-cup.js?v=20261225b";
 
 const API = "https://acl-neon-api.drmohamedalaa90.workers.dev";
 const main = document.getElementById("lpMain");
@@ -117,7 +117,7 @@ async function start() {
   // The Cardio Rescue Cup belongs to Cardio Rescue events only.
   const cupEvent = /cardio\s*rescue/i.test(eventInfo.title || ""), cupBox = document.getElementById("lpCup");
   const cup = cupEvent ? createCupGuest({ api, host: cupBox, onChange: () => { syncTabs(); live?.render(); } }) : null;
-  if (cup) { tabs.classList.remove("is-two"); tabs.classList.add("is-three"); cup.attach({ eventId: eventInfo.id, shown: () => view === "cup" }); }
+  if (cup) { tabs.classList.remove("is-two"); tabs.classList.add("is-three"); cup.attach({ shown: () => view === "cup" }); }
   else tabs.querySelector('[data-tab="cup"]').remove();
   let view = ["lecture", "ecg", "game"].includes(eventInfo.default_view) ? eventInfo.default_view : "ecg";
   if (!ecgEvent && view === "ecg") view = "lecture";
@@ -175,6 +175,38 @@ async function start() {
   setInterval(() => { if (document.visibilityState === "visible" && !live.isLive()) void game.refresh(); }, 6000);
 }
 
+// The Cup's own link: only the Cup, no lecture or CardioCoin. The pass is made when the player registers or enters.
+async function startCup(event) {
+  eventInfo = event;
+  document.title = "Cardio Rescue Cup";
+  main.innerHTML = `<div id="lpCup" class="lp-live"></div><div id="lpLive" hidden></div>`;
+  main.classList.add("lp-view-cup");
+  let live = null;
+  const goLive = async () => {
+    if (live || !localStorage.getItem(tokenKey())) return;
+    live = {};
+    try { await startLive({ api, key: "event-" + event.id, mode: "page", memberHost: document.getElementById("lpLive"), waitingHtml: () => "", sessionWord: "LECTURE", mediaToken: async () => "", memberOverride: () => true, onLectureQuestion: () => {}, onCup: () => cup.onNudge() }); }
+    catch { live = null; }
+  };
+  const pass = async (name) => {
+    const r = await call("POST", { action: "join", name: String(name || "Player").trim().slice(0, 40) });
+    localStorage.setItem(tokenKey(), r.token); localStorage.setItem(eventTokenKey(event.id), r.token);
+  };
+  const cupApi = async (method, body, query) => {
+    if (method === "GET") return call(method, body, query);
+    if (!localStorage.getItem(tokenKey())) await pass(body.name);
+    let data;
+    try { data = await call(method, body, query); }
+    catch (e) { if (e.code !== "join_first" || !body.name) throw e; await pass(body.name); data = await call(method, body, query); } // the pass of an earlier day has expired
+    void goLive();
+    return data;
+  };
+  const cup = createCupGuest({ api: cupApi, host: document.getElementById("lpCup"), onChange: () => {} });
+  cup.attach({ shown: () => true });
+  await cup.load();
+  void goLive();
+}
+
 async function boot() {
   if (code && localStorage.getItem(banKey())) { showBanned(); return; }
   if (!/^[A-Z2-9]{6}$/.test(code)) { showCodeForm(code ? "Check the code: 6 letters and numbers." : ""); return; }
@@ -188,7 +220,8 @@ async function boot() {
       try { state = await call("GET"); } catch (e) { if (e.code === "banned") return; state = { joined: false, event: state.event }; }
       if (!state.joined) { localStorage.removeItem(tokenKey()); localStorage.removeItem(eventTokenKey(state.event.id)); }
     }
-    if (state.joined) await start();
+    if (state.event?.cup) await startCup(state.event);
+    else if (state.joined) await start();
     else showJoin(state.event);
   } catch (e) {
     if (e.code === "banned") return;

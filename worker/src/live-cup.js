@@ -1,6 +1,8 @@
 // Cardio Rescue Cup: an individual and a year-against-year competition inside a public live event.
 //
-// Registration (full name + year) -> the draw puts everyone in the pot of their year -> qualifying: each pot
+// The Cup has its own join link. Registration (full name + year) gives a player code (2 letters + 2 digits).
+// On cup day the host opens the entry: every player enters with first name + year + code, and only those
+// who entered compete. Then the draw puts everyone in the pot of their year -> qualifying: each pot
 // answers its own questions -> the best k of every pot go straight to the bracket, everyone else plays one
 // play-off for the k seats left (32 = 7 pots x 4 + 4) -> knockout rounds down to the final. Every round is
 // drawn between players of the same year, or the closest one.
@@ -23,11 +25,14 @@ const BEST = 5;          // Year Cup: the best five of each year count
 const PLAYER_LIMIT = 1000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const IMAGE_RE = /^https:\/\/pub-[a-z0-9]+\.r2\.dev\/uploads\/[A-Za-z0-9/_.-]+$/;
-const CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ", DIGITS = "23456789"; // no I/1, O/0
+const CODE_TRIES = 10;   // wrong codes allowed per player and minute
 const clean = (v, max) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 const ms = (t) => (t ? new Date(t).getTime() : null);
 const nameKey = (v) => v.normalize("NFKC").toLocaleLowerCase().replace(/[^\p{L}\p{M}]+/gu, " ").trim();
+const firstName = (v) => nameKey(String(v ?? "")).split(" ")[0] || "";
 const random = (n) => crypto.getRandomValues(new Uint32Array(1))[0] % n;
+const pick = (chars, n) => Array.from({ length: n }, () => chars[random(chars.length)]).join("");
 const shuffled = (n) => { const a = Array.from({ length: n }, (_, i) => i); for (let i = n - 1; i > 0; i--) { const j = random(i + 1); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 
 export function settingsOf(raw) {
@@ -70,20 +75,22 @@ export const roundFor = (n) => (n > 16 ? "r32" : n > 8 ? "r16" : n > 4 ? "r8" : 
 
 /* ---------------- loading and derived state ---------------- */
 async function load(sql, eventId) {
-  const [cup] = await sql`SELECT reg_open, drawn_at, settings FROM public.live_cups WHERE event_id = ${eventId}`;
-  const players = await sql`SELECT p.id::text AS id, p.guest_id::text AS guest_id, p.name, p.pot, p.code, p.registered_at, p.removed_at, to_jsonb(g) ->> 'banned_at' AS banned_at
+  const [cup] = await sql`SELECT reg_open, drawn_at, settings, entry_open, join_code FROM public.live_cups WHERE event_id = ${eventId}`;
+  const players = await sql`SELECT p.id::text AS id, p.guest_id::text AS guest_id, p.name, p.pot, p.code, p.registered_at, p.removed_at, p.entered_at, to_jsonb(g) ->> 'banned_at' AS banned_at
     FROM public.live_cup_players p LEFT JOIN public.live_event_guests g ON g.guest_id = p.guest_id WHERE p.event_id = ${eventId} ORDER BY p.registered_at, p.id`;
   const heats = await sql`SELECT id::text AS id, stage, pot, count, seconds, started_at, closes_at, closed_at FROM public.live_cup_heats WHERE event_id = ${eventId} ORDER BY started_at`;
   const matches = await sql`SELECT id::text AS id, stage, slot, p1::text AS p1, p2::text AS p2, winner::text AS winner, decided FROM public.live_cup_matches WHERE event_id = ${eventId} ORDER BY slot`;
   const attempts = heats.length ? await sql`SELECT a.heat_id::text AS heat_id, a.player_id::text AS player_id, a.pos, a.score, a.ms, a.finished_at
     FROM public.live_cup_attempts a JOIN public.live_cup_heats h ON h.id = a.heat_id WHERE h.event_id = ${eventId}` : [];
-  return derive({ exists: !!cup, cup: cup || { reg_open: false, drawn_at: null, settings: {} }, players, heats, matches, attempts });
+  return derive({ exists: !!cup, cup: cup || { reg_open: false, entry_open: false, join_code: null, drawn_at: null, settings: {} }, players, heats, matches, attempts });
 }
 
 function derive(d) {
   d.settings = settingsOf(d.cup.settings);
   d.byId = new Map(d.players.map((p) => [p.id, p]));
   d.active = d.players.filter((p) => !p.removed_at && !p.banned_at);
+  d.here = d.active.filter((p) => p.entered_at); // entered on cup day: the ones who compete
+  const field = d.cup.drawn_at ? d.here : d.active;
   d.heat = (stage, pot = 0) => d.heats.find((h) => h.stage === stage && h.pot === pot) || null;
   d.attemptsOf = (h) => (h ? d.attempts.filter((a) => a.heat_id === h.id) : []);
   // Ranking of a closed heat among these players: only those who took part.
@@ -93,7 +100,7 @@ function derive(d) {
   };
   const k = d.settings.size / 8;
   d.pots = [1, 2, 3, 4, 5, 6, 7].map((pot) => {
-    const members = d.active.filter((p) => p.pot === pot), h = d.heat("q", pot);
+    const members = field.filter((p) => p.pot === pot), h = d.heat("q", pot);
     const rank = h?.closed_at ? d.ranking(h, members) : [];
     return { pot, members, heat: h, rank, direct: rank.slice(0, k) };
   });
@@ -102,7 +109,7 @@ function derive(d) {
   d.direct = d.pots.flatMap((p) => p.direct);
   const directIds = new Set(d.direct.map((p) => p.id));
   d.seats = Math.max(0, d.settings.size - d.direct.length);
-  d.playoffPlayers = d.qualified ? d.active.filter((p) => !directIds.has(p.id)) : [];
+  d.playoffPlayers = d.qualified ? d.here.filter((p) => !directIds.has(p.id)) : [];
   const ph = d.heat("p");
   d.playoffRank = ph?.closed_at ? d.ranking(ph, d.playoffPlayers) : [];
   d.playoffIn = d.playoffRank.slice(0, d.seats);
@@ -149,7 +156,7 @@ const heatView = (h) => h && { id: h.id, stage: h.stage, pot: h.pot, count: h.co
 function common(d, live) {
   return {
     exists: d.exists, stage: d.stage, reg_open: d.stage === "registration" && d.cup.reg_open, settings: d.settings, seats: d.seats, direct_per_pot: d.settings.size / 8,
-    total: d.active.length, round: d.round,
+    total: d.active.length, arrived: d.here.length, entry_open: d.cup.entry_open, drawn: !!d.cup.drawn_at, round: d.round,
     matches: d.matches.map((m) => matchView(d, m, live)),
     champion: d.champion ? { name: d.champion.name, pot: d.champion.pot } : null,
     years: yearCup(d), now: Date.now()
@@ -238,7 +245,7 @@ export async function cupGuest({ sql, origin, reply, body, event, guest, method 
   let d;
   try { d = await load(sql, event.id); }
   catch (error) { if (method === "GET" && error?.code === "42P01") return reply({ ok: true, cup: null, now }, 200, origin); throw error; }
-  const mine = () => d.active.find((p) => p.guest_id === guest.id) || null;
+  const mine = () => (guest && d.active.find((p) => p.guest_id === guest.id)) || null;
   const action = String(body.action || "");
 
   if (method === "POST" && action === "cup_register") {
@@ -248,23 +255,46 @@ export async function cupGuest({ sql, origin, reply, body, event, guest, method 
     if (!name) return fail("full_name", "Write your full name: at least 3 names.", 400);
     if (!Number.isInteger(pot) || pot < 1 || pot > 7) return fail("year_required", "Choose your year.", 400);
     if (d.active.length >= PLAYER_LIMIT) return fail("full", "The Cup is full.");
-    const code = Array.from({ length: 8 }, () => CODE_CHARS[random(CODE_CHARS.length)]).join("");
-    try {
+    for (let attempt = 0; ; attempt++) {
+     const code = pick(LETTERS, 2) + pick(DIGITS, 2);
+     try {
       // Registered only while the registration is still open, even if the draw starts at this very moment.
       const rows = await sql`INSERT INTO public.live_cup_players (event_id, guest_id, name, name_key, pot, code)
         SELECT ${event.id}, ${guest.id}, ${name}, ${nameKey(name)}, ${pot}, ${code} FROM public.live_cups c WHERE c.event_id = ${event.id} AND c.reg_open AND c.drawn_at IS NULL RETURNING id`;
       if (!rows.length) return fail("closed", "Registration is closed.");
-    } catch (error) {
-      if (error?.code === "23505") return fail("name_taken", "This name is already registered. If it is you, use your player code below.");
-      throw error;
+      break;
+     } catch (error) {
+      if (error?.code !== "23505") throw error;
+      if (/_code$/.test(error.constraint_name || "") && attempt < 20) continue; // another player has this code: draw a new one
+      return fail("name_taken", "This name is already registered. If it is you, your player code is all you need. Lost it? Ask the organisers.");
+     }
     }
-  } else if (method === "POST" && action === "cup_claim") {
-    // The same player on another day or phone: the code moves the registration to this phone.
-    if (mine()) return fail("already", "This phone is already registered.");
-    const code = String(body.player_code || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
-    const rows = code.length === 8 ? await sql`UPDATE public.live_cup_players SET guest_id = ${guest.id} WHERE event_id = ${event.id} AND code = ${code} AND removed_at IS NULL
-      AND NOT EXISTS (SELECT 1 FROM public.live_event_guests g WHERE g.guest_id = live_cup_players.guest_id AND (to_jsonb(g) ->> 'banned_at') IS NOT NULL) RETURNING id` : [];
-    if (!rows.length) return fail("wrong_code", "This player code was not found. Check it, or ask the host.", 404);
+  } else if (method === "POST" && action === "cup_enter") {
+    // Cup day: first name + year + player code open the competition, on any phone.
+    if (!d.exists || !d.cup.entry_open) return fail("entry_closed", "The entry is not open yet. Come back on cup day.");
+    const first = firstName(body.name), pot = Number(body.pot), code = String(body.player_code || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if (!first) return fail("first_name", "Write your first name.", 400);
+    if (!Number.isInteger(pot) || pot < 1 || pot > 7) return fail("year_required", "Choose your year.", 400);
+    if (!code) return fail("code_required", "Write your player code.", 400);
+    const same = d.active.filter((p) => p.pot === pot && firstName(p.name) === first);
+    // Codes are short, so each name takes only a few wrong tries per minute.
+    const ids = same.map((p) => p.id);
+    const [{ busy }] = ids.length ? await sql`SELECT coalesce(bool_or(code_fails >= ${CODE_TRIES} AND code_fail_at > now() - interval '1 minute'), false) AS busy FROM public.live_cup_players WHERE id = ANY(${ids}::uuid[])` : [{ busy: false }];
+    if (busy) return fail("slow_down", "Too many wrong codes. Wait one minute and try again.", 429);
+    const player = same.find((p) => p.code === code);
+    if (!player) {
+      if (ids.length) await sql`UPDATE public.live_cup_players SET code_fails = CASE WHEN code_fail_at > now() - interval '1 minute' THEN code_fails + 1 ELSE 1 END, code_fail_at = now() WHERE id = ANY(${ids}::uuid[])`;
+      await new Promise((r) => setTimeout(r, 700));
+      return fail("wrong_code", "First name, year and code do not match. Check them, or ask the organisers.", 404);
+    }
+    if (!player.entered_at && (d.pots[pot - 1].heat?.closed_at || d.heat("p") || d.matches.length)) return fail("too_late", `${POTS[pot]} has already finished qualifying.`);
+    const other = mine();
+    if (other && other.id !== player.id && other.entered_at) return fail("phone_busy", "This phone already plays for another competitor.");
+    await sql.begin(async (tx) => {
+      // The same phone may have registered a friend: it now belongs to whoever enters with it.
+      if (other && other.id !== player.id) await tx`UPDATE public.live_cup_players SET guest_id = NULL WHERE id = ${other.id}`;
+      await tx`UPDATE public.live_cup_players SET guest_id = ${guest.id}, entered_at = coalesce(entered_at, now()), code_fails = 0 WHERE id = ${player.id}`;
+    });
   } else if (method === "POST" && (action === "cup_start" || action === "cup_answer")) {
     const player = mine(), h = d.heats.find((x) => x.id === String(body.heat || ""));
     if (!player || !h || !eligible(d, h).some((p) => p.id === player.id)) return fail("not_yours", "This round is not for you.", 403);
@@ -298,7 +328,7 @@ export async function cupGuest({ sql, origin, reply, body, event, guest, method 
     const pot = d.pots[player.pot - 1], place = pot.rank.findIndex((r) => r.id === player.id) + 1;
     const playoffPlace = d.playoffRank.findIndex((r) => r.id === player.id) + 1;
     out.me = {
-      id: player.id, name: player.name, pot: player.pot, code: player.code, place: place || null, played: place > 0,
+      id: player.id, name: player.name, pot: player.pot, code: player.code, entered: !!player.entered_at, place: place || null, played: place > 0,
       direct: pot.direct.some((r) => r.id === player.id), playoff: d.playoffPlayers.some((p) => p.id === player.id) && d.seats > 0,
       playoff_place: playoffPlace || null, playoff_in: d.playoffIn.some((r) => r.id === player.id)
     };
@@ -328,10 +358,10 @@ function adminView(d, bank, ready = true) {
       .sort((a, b) => Number(b.started) - Number(a.started) || better(a, b));
   };
   return {
-    ...common(d, true), ready, bank, registration_open: d.cup.reg_open, drawn: !!d.cup.drawn_at,
-    pots: d.pots.map((p) => ({ pot: p.pot, players: p.members.length, names: p.members.map((m) => m.name), heat: heatView(p.heat),
+    ...common(d, true), ready, bank, registration_open: d.cup.reg_open, join_code: d.cup.join_code,
+    pots: d.pots.map((p) => ({ pot: p.pot, players: p.members.length, names: p.members.map((m) => m.name), arrived: p.members.filter((m) => m.entered_at).length, here: p.members.map((m) => !!m.entered_at), heat: heatView(p.heat),
       rank: p.heat?.closed_at ? p.rank.map((r) => ({ ...r, direct: directIds.has(r.id) })) : p.heat ? progress(p.heat, p.members) : [] })),
-    players: d.active.map((p) => ({ id: p.id, name: p.name, pot: p.pot, code: p.code })),
+    players: d.active.map((p) => ({ id: p.id, name: p.name, pot: p.pot, code: p.code, registered_at: ms(p.registered_at), entered_at: ms(p.entered_at) })),
     qualified: d.qualified,
     playoff: { heat: heatView(d.heat("p")), players: d.playoffPlayers.length,
       rank: d.heat("p") ? (d.heat("p").closed_at ? d.playoffRank.map((r) => ({ ...r, direct: inIds.has(r.id) })) : progress(d.heat("p"), d.playoffPlayers)) : [] },
@@ -387,6 +417,18 @@ export async function cupAdmin({ sql, env, origin, reply, body, event, method, u
   try { d = await load(sql, event.id); }
   catch (error) { if (error?.code === "42P01") return fail("cup_not_ready", "Run sql/2026-12-25-live-cup.sql on Neon first.", 503); throw error; }
 
+  // The Cup's own link is made the first time the host opens the Cup.
+  if (!d.cup.join_code) {
+    for (let attempt = 0; attempt < 8 && !d.cup.join_code; attempt++) {
+      const code = pick(LETTERS, 6);
+      const [clash] = await sql`SELECT 1 FROM public.live_events WHERE code = ${code} UNION ALL SELECT 1 FROM public.live_event_lectures WHERE code = ${code}`;
+      if (clash) continue;
+      try { await sql`INSERT INTO public.live_cups (event_id, reg_open, join_code) VALUES (${event.id}, false, ${code}) ON CONFLICT (event_id) DO UPDATE SET join_code = coalesce(live_cups.join_code, excluded.join_code)`; }
+      catch (error) { if (error?.code === "23505") continue; throw error; }
+      d = await load(sql, event.id);
+    }
+  }
+
   if (method === "GET" && url.searchParams.get("cup") === "questions") {
     const questions = await sql`SELECT id::text AS id, stage, pot, position, question, options, correct, image_url FROM public.live_cup_questions WHERE event_id = ${event.id} ORDER BY stage, pot, position, created_at`;
     return reply({ questions }, 200, origin);
@@ -396,12 +438,14 @@ export async function cupAdmin({ sql, env, origin, reply, body, event, method, u
     if (action === "cup_registration") {
       if (d.cup.drawn_at) return fail("drawn", "The draw is done. Undo the draw to register more players.");
       await sql`INSERT INTO public.live_cups (event_id, reg_open) VALUES (${event.id}, ${!!body.open}) ON CONFLICT (event_id) DO UPDATE SET reg_open = excluded.reg_open, updated_at = now()`;
+    } else if (action === "cup_entry") {
+      await sql`INSERT INTO public.live_cups (event_id, reg_open, entry_open) VALUES (${event.id}, false, ${!!body.open}) ON CONFLICT (event_id) DO UPDATE SET entry_open = excluded.entry_open, updated_at = now()`;
     } else if (action === "cup_settings") {
       if (d.heats.some((h) => h.stage !== "q") || d.matches.length) { if (settingsOf(body.settings).size !== d.settings.size) return fail("running", "The bracket size cannot change after the play-off has started."); }
       await sql`INSERT INTO public.live_cups (event_id, reg_open, settings) VALUES (${event.id}, false, ${sql.json(settingsOf(body.settings))}) ON CONFLICT (event_id) DO UPDATE SET settings = excluded.settings, updated_at = now()`;
     } else if (action === "cup_draw_pots") {
       if (d.cup.drawn_at) return fail("drawn", "The draw is already done.");
-      if (d.active.length < 2) return fail("few", "At least 2 players must register first.");
+      if (d.here.length < 2) return fail("few", "At least 2 players must enter with their code first.");
       await sql`UPDATE public.live_cups SET drawn_at = now(), reg_open = false, updated_at = now() WHERE event_id = ${event.id}`;
     } else if (action === "cup_undo_draw") {
       if (d.heats.length) return fail("running", "Qualifying has started, so the draw can no longer be undone.");
@@ -521,12 +565,13 @@ export async function cupAdmin({ sql, env, origin, reply, body, event, method, u
         if (ROUNDS.includes(h.stage)) await tx`UPDATE public.live_cup_matches SET winner = NULL, decided = NULL WHERE event_id = ${event.id} AND stage = ${h.stage} AND p2 IS NOT NULL`;
       });
     } else if (action === "cup_reset") {
-      // Back to registration: results and draws are deleted; the players and the questions stay.
+      // Back to registration: results and draws are deleted; the players, their codes and the questions stay.
       if (String(body.confirm || "").trim().toUpperCase() !== "RESET") return fail("confirm", "Type RESET to confirm.", 400);
       await sql.begin(async (tx) => {
         await tx`DELETE FROM public.live_cup_matches WHERE event_id = ${event.id}`;
         await tx`DELETE FROM public.live_cup_heats WHERE event_id = ${event.id}`;
-        await tx`UPDATE public.live_cups SET drawn_at = NULL, reg_open = true, updated_at = now() WHERE event_id = ${event.id}`;
+        await tx`UPDATE public.live_cups SET drawn_at = NULL, reg_open = true, entry_open = false, updated_at = now() WHERE event_id = ${event.id}`;
+        await tx`UPDATE public.live_cup_players SET entered_at = NULL WHERE event_id = ${event.id}`;
       });
     } else return fail("unsupported_action", "Unknown action.", 400);
     if (!/question/.test(action)) await notify(env, event.id);

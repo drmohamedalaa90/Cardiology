@@ -405,7 +405,7 @@ const eventSessions = () => Array.from({ length: 20 }, (_, i) => ({ session_numb
 // Which tab participants' phones open on: lecture (Lectures), ecg (Quizzes), game (CardioCoin).
 const EVENT_VIEWS = ["lecture", "ecg", "game"];
 const eventView = (v) => (EVENT_VIEWS.includes(v) ? v : "ecg");
-const publicEvent = (e) => e && { id: e.id, code: e.code, title: e.title, is_open: e.is_open, default_view: eventView(e.default_view), lecture: e.lecture || null };
+const publicEvent = (e) => e && { id: e.id, code: e.code, title: e.title, is_open: e.is_open, default_view: eventView(e.default_view), lecture: e.lecture || null, cup: !!e.cup };
 
 // Each lecture has its own join code (created the first time the host opens the lecture).
 async function lectureCode(sql, eventId, session) {
@@ -465,9 +465,16 @@ export async function handleEventPublic({ request, url, sql, env, origin, reply 
         FROM public.live_event_lectures l JOIN public.live_events e ON e.id = l.event_id WHERE l.code = ${code}`;
     } catch {}
   }
+  if (!event) {
+    // The Cup's own code: opens only the Cup, and is not a lecture check-in.
+    try {
+      [event] = await sql`SELECT e.id::text AS id, c.join_code AS code, e.title, e.is_open, to_jsonb(e) ->> 'default_view' AS default_view, true AS cup
+        FROM public.live_cups c JOIN public.live_events e ON e.id = c.event_id WHERE c.join_code = ${code}`;
+    } catch {}
+  }
   if (!event) return reply({ error: "event_not_found", message: "No live event has this code." }, 404, origin);
   if (body.action === "join") {
-    if (!event.is_open) return reply({ error: "event_closed", message: "This event is closed." }, 403, origin);
+    if (!event.is_open && !event.cup) return reply({ error: "event_closed", message: "This event is closed." }, 403, origin);
     const name = cleanText(body.name, 40);
     if (name.length < 2) return reply({ error: "name_required", message: "Write your name (at least 2 letters)." }, 400, origin);
     const [{ n }] = await sql`SELECT count(*)::int AS n FROM public.live_event_guests WHERE event_id = ${event.id}`;
@@ -481,6 +488,8 @@ export async function handleEventPublic({ request, url, sql, env, origin, reply 
   const guest = await guestFromRequest(request, env, sql, event);
   if (guest?.banned_at) return reply({ error: "banned", message: "The host removed you from this event." }, 403, origin);
   if (!guest) {
+    // The Cup page can be read before registering.
+    if (request.method === "GET" && event.cup && url.searchParams.get("cup")) return cupGuest({ sql, origin, reply, body, event, guest: null, method: "GET" });
     if (request.method === "GET") return reply({ event: publicEvent(event), joined: false }, 200, origin);
     return reply({ error: "join_first", message: "Join the event with your name first." }, 401, origin);
   }

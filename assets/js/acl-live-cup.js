@@ -1,6 +1,6 @@
 // Cardio Rescue Cup: the phone tab (register, play, follow) and the host's big screen (draw, pots, live race, bracket).
 // Everything that decides a result lives in the Worker (worker/src/live-cup.js); this page only shows it.
-import { askConfirm as baseConfirm, showNotice as baseNotice, askText as baseText } from "./acl-dialog.js?v=20261225a";
+import { askConfirm as baseConfirm, showNotice as baseNotice, askText as baseText } from "./acl-dialog.js?v=20261225b";
 const askConfirm = (t, o = {}) => baseConfirm(t, o), showNotice = (t, o = {}) => baseNotice(t, o), askText = (t, o = {}) => baseText(t, o);
 
 const API = "https://acl-neon-api.drmohamedalaa90.workers.dev";
@@ -24,18 +24,31 @@ function yearTable(years) {
   const max = Math.max(1, ...years.map((y) => y.points));
   return `<ol class="cup-years">${years.map((y, i) => `<li><b>${i + 1}</b>${chip(y.pot)}<span class="cup-bar"><span class="pot-${y.pot}" style="width:${Math.max(3, (100 * y.points) / max)}%"></span></span><strong>${y.points}</strong><small>${y.average}% + ${plural(y.wins, "win")}</small></li>`).join("")}</ol>`;
 }
-function matchCard(m, meId = "") {
-  const side = (s, other) => !s ? `<div class="cup-side is-bye"><span>Goes through</span></div>`
-    : `<div class="cup-side ${m.winner === s.id ? "is-win" : m.winner ? "is-out" : ""} ${s.id === meId ? "is-me" : ""}" ${other ? "" : ""}>${chip(s.pot)}<span dir="auto">${esc(s.name)}</span>${s.pos !== undefined && !m.winner ? `<em>${s.done ? "✓" : "Q" + (s.pos + 1)}</em>` : ""}${s.score !== undefined ? `<b>${s.score}</b>` : ""}</div>`;
-  return `<article class="cup-match ${m.winner ? "is-done" : ""}" data-match="${m.id}">${side(m.a, m.b)}${side(m.b, m.a)}${m.winner && DECIDED[m.decided] ? `<small>${DECIDED[m.decided]}</small>` : ""}</article>`;
+const firstOf = (n) => String(n || "").trim().split(/\s+/)[0] || "";
+const shortName = (n) => { const w = String(n || "").trim().split(/\s+/); return w.length > 2 ? w[0] + " " + w[w.length - 1] : w.join(" "); };
+// A scoreboard card: colour flag of the year, name, score; "FULL TIME" once the round is closed.
+function matchCard(m, meId = "", small = false) {
+  const side = (s) => !s ? `<div class="cup-side is-bye"><span>Goes through</span></div>`
+    : `<div class="cup-side pot-${s.pot} ${m.winner === s.id ? "is-win" : m.winner ? "is-out" : ""} ${s.id === meId ? "is-me" : ""}">${chip(s.pot)}<span dir="auto" title="${esc(s.name)}">${esc(small ? shortName(s.name) : s.name)}</span>${s.pos !== undefined && !m.winner ? `<em>${s.done ? "✓" : "Q" + (s.pos + 1)}</em>` : ""}${s.score !== undefined ? `<b>${s.score}</b>` : ""}</div>`;
+  const note = m.winner ? (m.decided === "bye" ? "" : "FULL TIME" + (DECIDED[m.decided] ? " · " + DECIDED[m.decided] : "")) : "";
+  return `<article class="cup-match ${m.winner ? "is-done" : ""}" data-match="${m.id}">${side(m.a)}${side(m.b)}${note ? `<small>${note}</small>` : ""}</article>`;
+}
+// The bracket: both wings run to the trophy in the middle. Rounds are drawn one at a time, so the tree is
+// built backwards from the latest round through each player's previous win.
+function bracketTree(c) {
+  if (!c.round) return "";
+  const before = (id, stage) => { for (let k = ROUNDS.indexOf(stage) - 1; k >= 0; k--) { const m = c.matches.find((x) => x.stage === ROUNDS[k] && x.winner === id); if (m) return m; } return null; };
+  const node = (m) => { const kids = [m.a, m.b].map((s) => s && before(s.id, m.stage)).filter(Boolean); return `<div class="cup-node">${kids.length ? `<div class="cup-kids">${kids.map(node).join("")}</div>` : ""}${matchCard(m, "", true)}</div>`; };
+  const now = c.matches.filter((m) => m.stage === c.round), final = c.round === "r2" ? now[0] : null;
+  const wings = final ? [final.a, final.b].map((s) => [s && before(s.id, "r2")].filter(Boolean)) : [now.slice(0, Math.ceil(now.length / 2)), now.slice(Math.ceil(now.length / 2))];
+  return `<div class="cup-tree"><div class="cup-wing">${wings[0].map(node).join("")}</div><div class="cup-centre"><span aria-hidden="true">🏆</span><h3>${final ? "Final" : "Road to the final"}</h3>${final ? matchCard(final) : ""}</div><div class="cup-wing is-right">${wings[1].map(node).join("")}</div></div>`;
 }
 
 /* ================= phone ================= */
 export function createCupGuest({ api, host, onChange }) {
-  const st = { cup: null, loaded: false, err: "", busy: false, picked: null, qKey: "", form: { name: "", pot: 0, code: "", claim: false }, seen: "" };
+  const st = { cup: null, loaded: false, err: "", busy: false, picked: null, qKey: "", form: { name: "", pot: 0, code: "" }, mode: "" };
   let offset = 0, timer = null, lateTry = 0, asked = 0;
   const now = () => Date.now() + offset;
-  const keyOf = () => "acl-live-cup-code:" + (st.eventId || "");
 
   const ready = () => !!st.cup;
   const play = () => st.cup?.play || null;
@@ -51,42 +64,49 @@ export function createCupGuest({ api, host, onChange }) {
   }
   async function load() {
     asked = Date.now();
-    try { take(await api("GET", null, "&cup=1")); st.err = ""; await autoClaim(); }
+    try { take(await api("GET", null, "&cup=1")); if (!st.busy) st.err = ""; }
     catch (e) { if (!st.loaded) st.err = e.message; }
     paint(); onChange?.();
-  }
-  // Same phone on another day: the event pass is new, so the saved player code brings the registration back.
-  async function autoClaim() {
-    const code = localStorage.getItem(keyOf());
-    if (!st.cup?.exists || st.cup.me || !code || st.claimed) return;
-    st.claimed = true;
-    try { take(await api("POST", { action: "cup_claim", player_code: code })); } catch (e) { if (e.code === "wrong_code") localStorage.removeItem(keyOf()); }
   }
   async function send(body) {
     if (st.busy) return false;
     st.busy = true; st.err = ""; paint();
-    try { take(await api("POST", body)); if (st.cup?.me?.code) localStorage.setItem(keyOf(), st.cup.me.code); return true; }
+    try { take(await api("POST", body)); return true; }
     catch (e) { st.err = e.message; if (["closed", "not_yours"].includes(e.code)) setTimeout(load, 300); return false; }
     finally { st.busy = false; st.picked = null; paint(); onChange?.(); }
   }
 
+  const crest = (sub) => `<header class="cup-hero"><i class="cup-band" aria-hidden="true"></i><small>CARDIO RESCUE</small><h2>CUP <b>26</b></h2><p>${sub}</p></header>`;
+  const potPick = () => `<fieldset><legend>Your year</legend><div class="cup-pick">${[1, 2, 3, 4, 5, 6, 7].map((p) => `<button type="button" class="pot-${p}" data-pot="${p}" aria-pressed="${st.form.pot === p}">${LONG[p]}</button>`).join("")}</div></fieldset>`;
   function registerHtml() {
     const c = st.cup, f = st.form;
-    const claim = `<details class="cup-claim" ${f.claim ? "open" : ""}><summary>Already registered on another phone?</summary><div><input id="cupCode" maxlength="9" autocapitalize="characters" autocomplete="off" placeholder="Player code" aria-label="Player code" value="${esc(f.code)}"><button type="button" data-cup="claim">Use code</button></div></details>`;
-    if (!c.reg_open) return `<section class="cup-card"><div class="cup-crest" aria-hidden="true">🏆</div><h2>Cardio Rescue Cup</h2><p>${c.stage === "registration" ? "Registration is not open yet. The host will open it soon." : "Registration is closed. Follow the Cup here!"}</p>${claim}${err()}</section>${follow()}`;
-    return `<section class="cup-card"><div class="cup-crest" aria-hidden="true">🏆</div><h2>Cardio Rescue Cup</h2>
-      <p>Play for yourself <b>and</b> for your year. One champion, one winning year.</p>
+    if (!c.reg_open) return `${crest(c.stage === "registration" ? "Registration is closed right now." : "Registration is closed. Follow the Cup here!")}${c.stage === "registration" ? `<section class="cup-card"><p>Already registered? Keep your player code. The entry opens here on cup day.</p></section>` : ""}${follow()}`;
+    return `${crest("Play for yourself <b>and</b> for your year")}<section class="cup-card"><h3>Register</h3>
       <form id="cupForm"><label for="cupName">Your full name <small>at least 3 names</small></label>
-        <input id="cupName" dir="auto" autocomplete="name" maxlength="80" value="${esc(f.name)}" placeholder="First  Middle  Last" required>
-        <fieldset><legend>Your year</legend><div class="cup-pick">${[1, 2, 3, 4, 5, 6, 7].map((p) => `<button type="button" class="pot-${p}" data-pot="${p}" aria-pressed="${f.pot === p}">${LONG[p]}</button>`).join("")}</div></fieldset>
-        <button type="submit" class="cup-go" ${st.busy ? "disabled" : ""}>${st.busy ? "Registering…" : "Join the Cup"}</button>${err()}</form>${claim}</section>${countsHtml()}`;
+        <input id="cupName" dir="auto" autocomplete="name" maxlength="80" value="${esc(f.name)}" placeholder="First  Middle  Last" required>${potPick()}
+        <button type="submit" class="cup-go" ${st.busy ? "disabled" : ""}>${st.busy ? "Registering…" : "Join the Cup"}</button>${err()}</form>
+      ${c.entry_open ? `<button type="button" class="cup-link" data-cup="to-enter">I already have a code: enter the Cup</button>` : `<p class="cup-small">Already registered? Keep your player code for cup day.</p>`}</section>${countsHtml()}`;
+  }
+  // Cup day: first name + year + code open the competition.
+  function entryHtml() {
+    const c = st.cup, f = st.form;
+    return `${crest("Cup day! Enter to compete")}<section class="cup-card"><h3>Enter the competition</h3>
+      <form id="cupEnter"><label for="cupFirst">Your first name</label><input id="cupFirst" dir="auto" autocomplete="given-name" maxlength="40" value="${esc(f.name)}" required>${potPick()}
+        <label for="cupCode">Your player code <small>2 letters + 2 numbers</small></label><input id="cupCode" class="cup-codein" maxlength="8" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="AB23" value="${esc(f.code)}" required>
+        <button type="submit" class="cup-go" ${st.busy ? "disabled" : ""}>${st.busy ? "Checking…" : "Enter the Cup"}</button>${err()}</form>
+      ${c.reg_open && !c.me ? `<button type="button" class="cup-link" data-cup="to-register">Not registered yet? Register</button>` : `<p class="cup-small">Lost your code? Ask the organisers.</p>`}</section>${follow()}`;
+  }
+  function ticketHtml() {
+    const me = st.cup.me;
+    return `${crest("You're in!")}<section class="cup-ticket pot-${me.pot}"><div><small>PLAYER</small><h3 dir="auto">${esc(me.name)}</h3><span>${LONG[me.pot]}</span></div><div class="cup-stub"><small>PLAYER CODE</small><strong>${esc(me.code)}</strong></div></section>
+      <section class="cup-card cup-steps"><h3>📸 Take a screenshot now</h3><p>On cup day open this same link and enter:</p><ol><li>your first name <b dir="auto">${esc(firstOf(me.name))}</b></li><li>your year <b>${LONG[me.pot]}</b></li><li>your code <b>${esc(me.code)}</b></li></ol></section>${countsHtml()}`;
   }
   const err = () => (st.err ? `<p class="cup-err" role="alert">${esc(st.err)}</p>` : "");
   const countsHtml = () => `<section class="cup-card"><h3>👥 ${plural(st.cup.total, "player")} registered</h3><ul class="cup-counts">${st.cup.pots.map((p) => `<li class="pot-${p.pot}"><b>${p.players}</b><span>${POTS[p.pot]}</span></li>`).join("")}</ul></section>`;
 
   function statusHtml() {
     const c = st.cup, me = c.me, p = play();
-    const seat = `<header class="cup-me pot-${me.pot}"><span>${LONG[me.pot]}</span><h2 dir="auto">${esc(me.name)}</h2><small>Player code <b>${esc(me.code)}</b> · keep it to play from another phone</small></header>`;
+    const seat = `<header class="cup-me pot-${me.pot}"><i class="cup-band" aria-hidden="true"></i><span>${LONG[me.pot]}</span><h2 dir="auto">${esc(me.name)}</h2><small>✓ Entered · code <b>${esc(me.code)}</b> also works on another phone</small></header>`;
     let box;
     const last = c.round && c.matches.filter((m) => m.stage === c.round).find((m) => m.a.id === me.id || m.b?.id === me.id);
     if (p && !p.started) {
@@ -104,7 +124,7 @@ export function createCupGuest({ api, host, onChange }) {
     else if (me.direct) box = `<div class="cup-call is-gold"><h3>🎉 Qualified!</h3><p>${ord(me.place)} in ${POTS[me.pot]}: straight to the knockout.</p></div>`;
     else if (me.playoff) box = `<div class="cup-call"><h3>${me.place ? `${ord(me.place)} in ${POTS[me.pot]}` : "One more chance"}</h3><p>You are in the <b>play-off</b> for the last ${plural(c.seats, "seat")}. Keep this page open.</p></div>`;
     else if (me.place) box = `<div class="cup-call"><h3>${ord(me.place)} in ${POTS[me.pot]}</h3><p>Waiting for the other pots to finish.</p></div>`;
-    else if (c.stage === "registration") box = `<div class="cup-call is-gold"><h3>✓ You're in the Cup!</h3><p>Next: the draw on the big screen, then ${plural(c.settings.q.n, "question")} for your year.</p></div>`;
+    else if (c.stage === "registration") box = `<div class="cup-call is-gold"><h3>✓ You have entered!</h3><p>Next: the draw on the big screen, then ${plural(c.settings.q.n, "question")} for your year.</p></div>`;
     else box = `<div class="cup-call"><h3>You are in the ${POTS[me.pot]} pot</h3><p>Top ${c.direct_per_pot} go straight to the knockout. Keep this page open: your questions open here.</p></div>`;
     const rank = c.pot_rank?.length ? `<section class="cup-card"><h3>${chip(me.pot)} Qualifying ranking</h3><ol class="cup-rank">${c.pot_rank.map((r, i) => `<li class="${i < c.direct_per_pot ? "is-in" : ""} ${r.id === me.id ? "is-me" : ""}"><b>${i + 1}</b><span dir="auto">${esc(r.name)}</span><strong>${r.score}/${c.pot_count}</strong><small>${secs(r.ms)}</small></li>`).join("")}</ol></section>` : "";
     const rv = c.review, review = rv ? `<details class="cup-card cup-review"><summary>📖 My ${STAGES[rv.stage].toLowerCase()} answers · ${rv.score}/${rv.count}</summary><ol>${rv.items.map((x) => `<li class="${x.ok ? "ok" : "no"}"><p dir="auto">${esc(x.text)}</p>${x.ok ? "" : `<small>Your answer: ${x.yours ? esc(x.yours) : "none"}</small>`}<small>✓ ${esc(x.right)}</small></li>`).join("")}</ol></details>` : "";
@@ -124,13 +144,22 @@ export function createCupGuest({ api, host, onChange }) {
       <button type="button" class="cup-go" data-cup="answer" ${st.picked === null || st.busy ? "disabled" : ""}>${st.busy ? "Sending…" : "Send answer"}</button>${err()}</section>`;
   }
 
+  function screen() {
+    const c = st.cup, me = c.me;
+    if (me?.entered) return statusHtml();
+    if (c.entry_open && !(st.mode === "register" && c.reg_open && !me)) {
+      if (me && !st.form.name && !st.form.pot) { st.form.name = firstOf(me.name); st.form.pot = me.pot; }
+      return entryHtml();
+    }
+    return me ? (c.stage === "registration" ? ticketHtml() : `${crest("The Cup has started")}${follow()}`) : registerHtml();
+  }
   function paint() {
     if (!host) return;
-    const typing = document.activeElement?.id, caret = typing === "cupName" ? document.activeElement.selectionStart : 0;
+    const typing = document.activeElement?.id, caret = ["cupName", "cupFirst"].includes(typing) ? document.activeElement.selectionStart : 0;
     if (!st.loaded) host.innerHTML = `<p class="lp-loading">${st.err ? esc(st.err) : "Opening the Cup…"}</p>`;
-    else if (!st.cup || (!st.cup.exists && !st.cup.me)) host.innerHTML = `<section class="cup-card"><div class="cup-crest" aria-hidden="true">🏆</div><h2>Cardio Rescue Cup</h2><p>Coming soon. The host will open registration here.</p></section>`;
-    else host.innerHTML = `<div class="cup-phone">${inQuestion() ? questionHtml() : st.cup.me ? statusHtml() : registerHtml()}</div>`;
-    if (["cupName", "cupCode"].includes(typing)) { const i = document.getElementById(typing); i?.focus(); if (typing === "cupName") i?.setSelectionRange(caret, caret); }
+    else if (!st.cup || (!st.cup.exists && !st.cup.me)) host.innerHTML = `${crest("Coming soon")}`;
+    else host.innerHTML = `<div class="cup-phone">${inQuestion() ? questionHtml() : screen()}</div>`;
+    if (["cupName", "cupFirst", "cupCode"].includes(typing)) { const i = document.getElementById(typing); i?.focus(); if (typing !== "cupCode") i?.setSelectionRange(caret, caret); else i?.setSelectionRange(i.value.length, i.value.length); }
     tick();
   }
   function tick() {
@@ -143,21 +172,26 @@ export function createCupGuest({ api, host, onChange }) {
     else if (left <= 0) host.querySelectorAll(".cup-options button, .cup-q .cup-go").forEach((b) => { b.disabled = true; });
   }
 
-  host.addEventListener("input", (e) => { if (e.target.id === "cupName") st.form.name = e.target.value; if (e.target.id === "cupCode") { st.form.code = e.target.value; st.form.claim = true; } });
+  host.addEventListener("input", (e) => { if (["cupName", "cupFirst"].includes(e.target.id)) st.form.name = e.target.value; if (e.target.id === "cupCode") st.form.code = e.target.value; });
   host.addEventListener("submit", async (e) => {
-    if (e.target.id !== "cupForm") return;
+    if (!["cupForm", "cupEnter"].includes(e.target.id)) return;
     e.preventDefault();
     const f = st.form;
+    if (e.target.id === "cupEnter") {
+      if (!f.pot) { st.err = "Choose your year."; paint(); return; }
+      if (await send({ action: "cup_enter", name: f.name, pot: f.pot, player_code: f.code })) scrollTo({ top: 0 });
+      return;
+    }
     if (!nameOk(f.name)) { st.err = "Write your full name: at least 3 names."; paint(); return; }
     if (!f.pot) { st.err = "Choose your year."; paint(); return; }
     if (!await askConfirm(`${f.name.trim()}\n${LONG[f.pot]}\n\nYour year cannot be changed later from your phone.`, { title: "Join the Cup?", icon: "🏆", ok: "Join" })) return;
-    await send({ action: "cup_register", name: f.name, pot: f.pot });
+    if (await send({ action: "cup_register", name: f.name, pot: f.pot })) { st.form = { name: "", pot: 0, code: "" }; st.mode = ""; paint(); scrollTo({ top: 0 }); }
   });
   host.addEventListener("click", (e) => {
     const b = e.target.closest("button"); if (!b) return;
     if (b.dataset.pot) { st.form.pot = Number(b.dataset.pot); st.err = ""; paint(); }
     else if (b.dataset.pick !== undefined && !st.busy) { st.picked = Number(b.dataset.pick); paint(); }
-    else if (b.dataset.cup === "claim") void send({ action: "cup_claim", player_code: st.form.code });
+    else if (b.dataset.cup === "to-enter" || b.dataset.cup === "to-register") { st.mode = b.dataset.cup.slice(3); st.err = ""; st.form.name = ""; paint(); }
     else if (b.dataset.cup === "start") void send({ action: "cup_start", heat: play().heat.id }).then(() => scrollTo({ top: 0 }));
     else if (b.dataset.cup === "answer" && st.picked !== null) void send({ action: "cup_answer", heat: play().heat.id, i: play().question.i, selected: st.picked });
   });
@@ -171,7 +205,7 @@ export function createCupGuest({ api, host, onChange }) {
     load, inQuestion, pending, ready,
     // The live nudge: phones ask at slightly different moments so they do not all arrive together.
     onNudge: () => { if (!inQuestion()) setTimeout(load, Math.random() * 900); },
-    attach: ({ eventId, shown }) => { st.eventId = eventId; st.shown = shown; },
+    attach: ({ shown }) => { st.shown = shown; },
     stop: () => clearInterval(timer)
   };
 }
@@ -199,7 +233,18 @@ export function parseQuestions(text) {
   return out;
 }
 
-export function createCupAdmin({ api, mediaToken, joinHtml }) {
+// A whole bank in one paste: a heading line such as "=== Year 1 ===" or "=== Round of 32 ===" starts each part.
+const BANK_PARTS = { "year 1": ["q", 1], "year 2": ["q", 2], "year 3": ["q", 3], "year 4": ["q", 4], "year 5": ["q", 5], "intern 1": ["q", 6], "intern 2": ["q", 7], "play-off": ["p", 0], "round of 32": ["r32", 0], "round of 16": ["r16", 0], "round of 8": ["r8", 0], "round of 4": ["r4", 0], final: ["r2", 0] };
+export function parseBank(text) {
+  const parts = []; let p = null;
+  for (const line of String(text).split(/\r?\n/)) {
+    const h = line.match(/^\s*===\s*(.+?)\s*===\s*$/);
+    if (h) { const at = BANK_PARTS[h[1].toLowerCase()]; parts.push(p = { name: h[1], stage: at?.[0], pot: at?.[1], lines: [line] }); } else p?.lines.push(line);
+  }
+  return parts.map((x) => ({ ...x, text: x.lines.join("\n"), questions: parseQuestions(x.lines.slice(1).join("\n")) }));
+}
+
+export function createCupAdmin({ api, mediaToken, linkOf, qrSvg }) {
   const st = { cup: null, tab: "stage", err: "", busy: false, bank: null, set: { stage: "q", pot: 1 }, edit: null, paste: null, find: "", show: null, form: null };
   let dlg = null, poll = null, offset = 0, clockT = null;
   const now = () => Date.now() + offset;
@@ -225,7 +270,7 @@ export function createCupAdmin({ api, mediaToken, joinHtml }) {
 
   /* ---------- stage view (what the room sees) ---------- */
   const btn = (act, label, cls = "", more = "") => `<button type="button" class="cup-btn ${cls}" data-act="${act}" ${more} ${st.busy ? "disabled" : ""}>${label}</button>`;
-  const rankList = (rows, h, n = 99) => `<ol class="cup-rank">${rows.slice(0, n).map((r, i) => `<li class="${r.direct ? "is-in" : ""} ${h && !h.closed && !r.started ? "is-idle" : ""}"><b>${i + 1}</b><span dir="auto">${esc(r.name)}</span>${h?.closed ? `<strong>${r.score}/${h.count}</strong><small>${secs(r.ms)}</small>` : `<strong>${r.started ? r.score : "–"}</strong><small>${r.done ? "✓ done" : r.started ? `Q${Math.min(h.count, r.pos + 1)}/${h.count}` : "waiting"}</small>`}</li>`).join("")}</ol>`;
+  const rankList = (rows, h, n = 99) => `<ol class="cup-rank ${h?.closed ? "is-final" : ""}">${rows.slice(0, n).map((r, i) => `<li class="${r.direct ? "is-in" : ""} ${h && !h.closed && !r.started ? "is-idle" : ""}"><b>${i + 1}</b><span dir="auto">${esc(r.name)}</span>${h?.closed ? `<strong>${r.score}/${h.count}</strong><small>${secs(r.ms)}</small>` : `<strong>${r.started ? r.score : "–"}</strong><small>${r.done ? "✓ done" : r.started ? `Q${Math.min(h.count, r.pos + 1)}/${h.count}` : "waiting"}</small>`}</li>`).join("")}</ol>`;
 
   function liveBar(c) {
     if (!c.live.length) return "";
@@ -234,22 +279,26 @@ export function createCupAdmin({ api, mediaToken, joinHtml }) {
     return `<div class="cup-livebar"><span class="cup-live">● LIVE</span><b>${started}/${players}</b> started · <b>${done}/${players}</b> finished · closes in <b data-until="${end}">${clock(end - now())}</b>${btn("close", all || c.live.every((h) => h.over) ? "🏁 Show results" : "🏁 End now & show results", all || c.live.every((h) => h.over) ? "is-main is-pulse" : "")}</div>`;
   }
   function potsHtml(c) {
-    return `<div class="cup-pots">${c.pots.map((p) => `<section class="cup-pot pot-${p.pot} ${p.heat && !p.heat.closed ? "is-live" : ""}" data-potbox="${p.pot}"><header><h3>${POTS[p.pot]}</h3><b class="cup-num">${p.players}</b></header>
-      ${p.heat ? rankList(p.rank, p.heat) : `<ul class="cup-names">${p.names.map((n) => `<li dir="auto">${esc(n)}</li>`).join("")}</ul>`}
+    return `<div class="cup-pots">${c.pots.map((p) => `<section class="cup-pot pot-${p.pot} ${p.heat && !p.heat.closed ? "is-live" : ""}" data-potbox="${p.pot}"><header><h3>${POTS[p.pot]}</h3><b class="cup-num">${!c.drawn && c.entry_open ? `${p.arrived}<small>/${p.players}</small>` : p.players}</b></header>
+      ${p.heat ? rankList(p.rank, p.heat) : `<ul class="cup-names">${p.names.map((n, i) => `<li dir="auto" class="${p.here[i] ? "is-here" : ""}">${esc(n)}</li>`).join("")}</ul>`}
       ${c.drawn && p.players && !p.heat ? btn("start-pot", "▶ Start", "is-small", `data-pot="${p.pot}"`) : ""}</section>`).join("")}</div>`;
   }
   function bracketHtml(c) {
-    const rounds = ROUNDS.filter((r) => c.matches.some((m) => m.stage === r));
-    return `<div class="cup-bracket">${rounds.map((r) => `<section class="${r === c.round ? "is-now" : ""}"><h3>${STAGES[r]}</h3><div class="cup-matches">${c.matches.filter((m) => m.stage === r).map((m) => matchCard(m)).join("")}</div></section>`).join("")}</div>`;
+    const now = c.matches.filter((m) => m.stage === c.round);
+    return `${c.round === "r2" ? "" : `<div class="cup-matches is-board">${now.map((m) => matchCard(m)).join("")}</div>`}${c.matches.length > now.length || c.round === "r2" ? bracketTree(c) : ""}`;
   }
+  // The Cup's own link and QR, separate from the lectures and CardioCoin.
+  const shareHtml = (c) => (c.join_code ? `<div class="cup-share"><div class="cup-qr">${qrSvg(linkOf(c.join_code))}</div><div><small>CUP CODE</small><strong>${esc(c.join_code)}</strong><span>${esc(linkOf(c.join_code).replace(/^https?:\/\//, ""))}</span><div class="cup-sharebtns">${btn("copy", "🔗 Copy link", "is-small")}${btn("qr", "⬇ QR image", "is-small")}</div></div></div>` : "");
   function stageHtml() {
     const c = st.cup, big = (title, sub = "") => `<div class="cup-title"><h2>${title}</h2>${sub ? `<p>${sub}</p>` : ""}</div>`;
     const years = c.years.some((y) => y.points) ? `<section class="cup-yearbox"><h3>🎓 Year Cup <small>average of the best 5 in qualifying + 10 per knockout win</small></h3>${yearTable(c.years)}</section>` : "";
     if (c.stage === "registration") {
-      const hint = c.total && c.total < c.settings.size ? `<p class="cup-note">${plural(c.total, "player")} for a bracket of ${c.settings.size}. With fewer than ${c.settings.size}, choose a smaller bracket in Settings.</p>` : "";
-      return `${big("Cardio Rescue Cup", c.reg_open ? "Registration is open: scan, open the <b>Cup</b> tab, write your full name and choose your year." : "Registration is closed.")}
-        <div class="cup-reg">${c.reg_open ? joinHtml() : ""}<div class="cup-total"><b>${c.total}</b><span>registered</span></div></div>${potsHtml(c)}${hint}
-        <div class="cup-actions">${btn("reg", c.reg_open ? "Close registration" : "Open registration", c.reg_open ? "" : "is-main", `data-open="${c.reg_open ? "" : 1}"`)}${c.total > 1 ? btn("draw", "🎬 Start the draw", "is-main") : ""}</div>`;
+      const n = c.entry_open ? c.arrived : c.total;
+      const hint = n && n < c.settings.size ? `<p class="cup-note">${plural(n, "player")} ${c.entry_open ? "entered" : "registered"} for a bracket of ${c.settings.size}. With fewer than ${c.settings.size}, choose a smaller bracket in Settings.</p>` : "";
+      const sub = c.entry_open ? "Cup day! Scan, then enter your <b>first name</b>, <b>year</b> and <b>player code</b>." : c.reg_open ? "Scan, write your <b>full name</b>, choose your <b>year</b> and keep your <b>player code</b>." : "Registration is closed. The entry opens on cup day.";
+      return `${big(c.entry_open ? "Enter the Cup" : "Register now", sub)}
+        <div class="cup-reg">${shareHtml(c)}<div class="cup-total"><b>${c.total}</b><span>registered</span></div>${c.entry_open ? `<div class="cup-total is-in"><b>${c.arrived}</b><span>entered</span></div>` : ""}</div>${potsHtml(c)}${hint}
+        <div class="cup-actions">${btn("reg", c.reg_open ? "Close registration" : "Open registration", c.reg_open || c.entry_open ? "" : "is-main", `data-open="${c.reg_open ? "" : 1}"`)}${btn("entry", c.entry_open ? "Close the entry" : "🎟 Cup day: open the entry", c.entry_open || c.reg_open ? "" : "is-main", `data-open="${c.entry_open ? "" : 1}"`)}${c.total ? btn("export", "⬇ Export the list") : ""}${c.entry_open && c.arrived > 1 ? btn("draw", "🎬 Start the draw", "is-main") : ""}</div>`;
     }
     if (c.stage === "pots" || c.stage === "qualifying") {
       const left = c.pots.filter((p) => p.players && !p.heat).length;
@@ -301,12 +350,12 @@ export function createCupAdmin({ api, mediaToken, joinHtml }) {
       <p class="cup-note">Best ${k} of each of the 7 pots (${7 * k}) + ${k} from the play-off = ${s.size}. If a pot is short, its seats go to the play-off.</p>
       <h3>Questions and time</h3><table class="cup-table"><thead><tr><th>Stage</th><th>Questions</th><th>Seconds each</th></tr></thead><tbody>${Object.keys(STAGES).map((x) => `<tr><th>${STAGES[x]}</th><td><input type="number" min="1" max="40" data-cfg="${x}.n" value="${s[x].n}" aria-label="${STAGES[x]} questions"></td><td><input type="number" min="5" max="300" data-cfg="${x}.s" value="${s[x].s}" aria-label="${STAGES[x]} seconds"></td></tr>`).join("")}</tbody></table>
       <div class="cup-actions">${btn("save-settings", "Save settings", "is-main")}</div>
-      <h3>Start over</h3><p class="cup-note">Deletes the draw and all results. Players and questions stay.</p><div class="cup-actions">${btn("reset", "Reset the Cup", "is-danger")}</div></div>`;
+      <h3>Start over</h3><p class="cup-note">Deletes the draw, all results and who has entered. Players, their codes and questions stay.</p><div class="cup-actions">${btn("reset", "Reset the Cup", "is-danger")}</div></div>`;
   }
   function playersHtml() {
     const q = st.find.toLowerCase(), rows = st.cup.players.filter((p) => !q || p.name.toLowerCase().includes(q));
-    return `<div class="cup-form"><input type="search" id="cupFind" placeholder="Search a name" aria-label="Search a name" value="${esc(st.find)}"><p class="cup-note">The code lets a player continue from another phone.</p>
-      <ul class="cup-people">${rows.map((p) => `<li>${chip(p.pot)}<span dir="auto">${esc(p.name)}</span><code>${esc(p.code)}</code>${btn("p-name", "✎", "is-small", `data-id="${p.id}" aria-label="Edit name"`)}<select data-year="${p.id}" aria-label="Year">${[1, 2, 3, 4, 5, 6, 7].map((n) => `<option value="${n}" ${n === p.pot ? "selected" : ""}>${POTS[n]}</option>`).join("")}</select>${btn("p-del", "🗑", "is-small", `data-id="${p.id}" aria-label="Remove"`)}</li>`).join("") || `<li class="cup-note">Nobody yet.</li>`}</ul></div>`;
+    return `<div class="cup-form"><input type="search" id="cupFind" placeholder="Search a name" aria-label="Search a name" value="${esc(st.find)}"><p class="cup-note">On cup day a player enters with first name, year and this code. ✓ = already entered.</p>
+      <div class="cup-actions">${btn("export", `⬇ Export the list (${st.cup.players.length})`, "is-main")}</div><ul class="cup-people">${rows.map((p) => `<li>${chip(p.pot)}<span dir="auto">${esc(p.name)}</span>${p.entered_at ? `<i class="cup-tick" title="Entered">✓</i>` : ""}<code>${esc(p.code)}</code>${btn("p-name", "✎", "is-small", `data-id="${p.id}" aria-label="Edit name"`)}<select data-year="${p.id}" aria-label="Year">${[1, 2, 3, 4, 5, 6, 7].map((n) => `<option value="${n}" ${n === p.pot ? "selected" : ""}>${POTS[n]}</option>`).join("")}</select>${btn("p-del", "🗑", "is-small", `data-id="${p.id}" aria-label="Remove"`)}</li>`).join("") || `<li class="cup-note">Nobody yet.</li>`}</ul></div>`;
   }
 
   function paint() {
@@ -314,8 +363,8 @@ export function createCupAdmin({ api, mediaToken, joinHtml }) {
     const scroller = dlg.querySelector(".cup-body"), top = scroller?.scrollTop || 0, wasTab = dlg.dataset.tab;
     dlg.dataset.tab = st.tab;
     const tabs = [["stage", "🏆 Big screen"], ["questions", "📝 Questions"], ["settings", "⚙ Settings"], ["players", "👥 Players"]];
-    dlg.innerHTML = `<header class="cup-top"><strong>🏆 Cardio Rescue Cup</strong><nav>${tabs.map(([t, l]) => `<button type="button" data-tabto="${t}" aria-pressed="${t === st.tab}">${l}</button>`).join("")}</nav><button type="button" data-act="full" aria-label="Full screen">⛶</button><button type="button" data-act="exit" aria-label="Close">✕</button></header>
-      <div class="cup-body is-${st.tab}">${st.err ? `<p class="cup-err" role="alert">${esc(st.err)}</p>` : ""}${!st.cup ? (st.err ? "" : "<p>Loading…</p>") : st.tab === "stage" ? stageHtml() : st.tab === "questions" ? questionsHtml() : st.tab === "settings" ? settingsHtml() : playersHtml()}</div><div class="cup-show" hidden></div>`;
+    dlg.innerHTML = `<header class="cup-top"><strong class="cup-mark">CARDIO RESCUE <b>CUP 26</b></strong><nav>${tabs.map(([t, l]) => `<button type="button" data-tabto="${t}" aria-pressed="${t === st.tab}">${l}</button>`).join("")}</nav><button type="button" data-act="full" aria-label="Full screen">⛶</button><button type="button" data-act="exit" aria-label="Close">✕</button></header>
+      <i class="cup-band" aria-hidden="true"></i><div class="cup-body is-${st.tab}">${st.err ? `<p class="cup-err" role="alert">${esc(st.err)}</p>` : ""}${!st.cup ? (st.err ? "" : "<p>Loading…</p>") : st.tab === "stage" ? stageHtml() : st.tab === "questions" ? questionsHtml() : st.tab === "settings" ? settingsHtml() : playersHtml()}</div><div class="cup-show" hidden></div>`;
     if (wasTab === st.tab) dlg.querySelector(".cup-body").scrollTop = top;
   }
 
@@ -374,6 +423,49 @@ export function createCupAdmin({ api, mediaToken, joinHtml }) {
     closeShow();
   }
 
+  // Full time: one scoreboard per match, then the champion.
+  async function resultsFilm() {
+    const c = st.cup, list = c.matches.filter((m) => m.stage === c.round && m.b);
+    const box = openShow(`<div class="cup-film is-result"><i class="cup-band" aria-hidden="true"></i><h2>${STAGES[c.round]}</h2><div id="cupFt"></div></div>`), ft = box.querySelector("#cupFt");
+    const step = Math.max(1300, Math.min(4200, 34000 / list.length));
+    for (const m of list) {
+      if (st.show?.skip) break;
+      const who = (s) => `<div class="cup-board-side pot-${s.pot} ${m.winner === s.id ? "is-win" : "is-out"}"><small>${LONG[s.pot]}</small><span dir="auto">${esc(s.name)}</span></div>`;
+      ft.innerHTML = `<div class="cup-board">${who(m.a)}<div class="cup-score"><small>FULL TIME</small><b>${m.a.score}<i>–</i>${m.b.score}</b><em>${DECIDED[m.decided] || ""}</em></div>${who(m.b)}</div>`;
+      await pause(step);
+    }
+    closeShow();
+    if (c.champion) confetti();
+  }
+  function confetti() {
+    if (calm() || !dlg.open) return;
+    const rain = document.createElement("div"); rain.className = "cup-rain"; dlg.append(rain);
+    for (let i = 0; i < 140; i++) {
+      const s = document.createElement("i"); s.className = "pot-" + (1 + (i % 7)); s.style.left = Math.random() * 100 + "%"; rain.append(s);
+      s.animate([{ transform: "translateY(-12vh) rotate(0)" }, { transform: `translate(${(Math.random() - .5) * 220}px,112vh) rotate(${600 + Math.random() * 900}deg)` }], { duration: 2600 + Math.random() * 3200, delay: Math.random() * 1800, fill: "both", easing: "linear" });
+    }
+    setTimeout(() => rain.remove(), 7800);
+  }
+
+  /* ---------- list and QR files ---------- */
+  function save(blob, name) { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; dlg.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); }
+  // Opens in Excel (UTF-8 mark for Arabic names). A leading = + - or @ is quoted so it can never run as a formula.
+  function exportList(c) {
+    const cell = (v) => { const t = String(v ?? ""); return `"${(/^[=+\-@\t]/.test(t) ? "'" + t : t).replace(/"/g, '""')}"`; };
+    const at = (t) => { if (!t) return ""; const d = new Date(t), p = (n) => String(n).padStart(2, "0"); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; };
+    const rows = [...c.players].sort((a, b) => a.pot - b.pot || a.name.localeCompare(b.name));
+    const lines = [["No.", "Full name", "Year", "Player code", "Registered at", "Entered on cup day"], ...rows.map((p, i) => [i + 1, p.name, LONG[p.pot], p.code, at(p.registered_at), at(p.entered_at)]), [], ["Year", "Registered"], ...[1, 2, 3, 4, 5, 6, 7].map((n) => [LONG[n], rows.filter((p) => p.pot === n).length]), ["Total", rows.length]];
+    save(new Blob(["\ufeff" + lines.map((l) => l.map(cell).join(",")).join("\r\n")], { type: "text/csv;charset=utf-8" }), `cardio-rescue-cup-players-${at(Date.now()).slice(0, 10)}.csv`);
+  }
+  function saveQr(c) {
+    const q = window.qrcode(0, "M"); q.addData(linkOf(c.join_code)); q.make();
+    const n = q.getModuleCount(), k = 24, pad = 4 * k, size = n * k + 2 * pad, cv = document.createElement("canvas"); cv.width = size; cv.height = size + 90;
+    const g = cv.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, cv.width, cv.height); g.fillStyle = "#0a0a12";
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (q.isDark(y, x)) g.fillRect(pad + x * k, pad + y * k, k, k);
+    g.font = "900 58px Impact, 'Arial Narrow', sans-serif"; g.textAlign = "center"; g.fillText("CARDIO RESCUE CUP · " + c.join_code, size / 2, size + 40);
+    cv.toBlob((b) => save(b, "cardio-rescue-cup-qr.png"), "image/png");
+  }
+
   /* ---------- host actions ---------- */
   async function upload(file) {
     if (!/^image\/(jpeg|png|webp)$/.test(file.type)) throw new Error("Choose a JPG, PNG or WebP image.");
@@ -393,8 +485,12 @@ export function createCupAdmin({ api, mediaToken, joinHtml }) {
     if (name === "skip") { if (st.show) st.show.skip = true; return; }
     if (name === "full") { if (document.fullscreenElement) await document.exitFullscreen(); else await dlg.requestFullscreen().catch(() => {}); return; }
     if (name === "reg") return send({ action: "cup_registration", open: !!b.dataset.open });
-    if (name === "draw") { if (await askConfirm(`${plural(c.total, "player")} go into the pots and registration closes.`, { title: "Start the draw?", icon: "🎬", ok: "Start" }) && await send({ action: "cup_draw_pots" })) await potsFilm(); return; }
+    if (name === "draw") { if (await askConfirm(`${plural(c.arrived, "player")} go into the pots and registration closes.${c.total > c.arrived ? ` ${plural(c.total - c.arrived, "registered player")} have not entered; they can still enter until their pot finishes.` : ""}`, { title: "Start the draw?", icon: "🎬", ok: "Start" }) && await send({ action: "cup_draw_pots" })) await potsFilm(); return; }
     if (name === "replay-draw") return potsFilm();
+    if (name === "entry") return send({ action: "cup_entry", open: !!b.dataset.open });
+    if (name === "export") return exportList(c);
+    if (name === "copy") { try { await navigator.clipboard.writeText(linkOf(c.join_code)); b.textContent = "Copied ✓"; } catch { await askText("Copy this link:", { title: "Cup link", icon: "🔗", value: linkOf(c.join_code), ok: "Done", cancel: "" }); } return; }
+    if (name === "qr") return saveQr(c);
     if (name === "undo") { if (await askConfirm("Registration opens again. Nobody is removed.", { title: "Undo the draw?", icon: "↩", ok: "Undo" })) await send({ action: "cup_undo_draw" }); return; }
     if (name === "start-pot") return send({ action: "cup_start_heat", stage: "q", pots: [Number(b.dataset.pot)] });
     if (name === "start-all") return send({ action: "cup_start_heat", stage: "q", pots: [1, 2, 3, 4, 5, 6, 7] });
@@ -403,7 +499,9 @@ export function createCupAdmin({ api, mediaToken, joinHtml }) {
     if (name === "close") {
       const left = c.live.reduce((s, h) => s + h.players - h.finished, 0);
       if (left && !c.live.every((h) => h.over) && !await askConfirm(`${plural(left, "player")} not finished yet. Unanswered questions count as missed.`, { title: "End now?", icon: "🏁", ok: "End now", danger: true })) return;
-      return send({ action: "cup_close_heat" });
+      const round = c.round && c.live.some((h) => h.stage === c.round);
+      if (await send({ action: "cup_close_heat" }) && round) await resultsFilm();
+      return;
     }
     if (name === "draw-round" || name === "draw-skip") {
       if (name === "draw-skip" && !await askConfirm("The knockout starts with the direct qualifiers only.", { title: "Skip the play-off?", icon: "⏭", ok: "Skip" })) return;
@@ -411,7 +509,7 @@ export function createCupAdmin({ api, mediaToken, joinHtml }) {
     }
     if (name === "replay-round") return roundFilm();
     if (name === "save-settings") { if (await send({ action: "cup_settings", settings: st.form || c.settings })) { st.form = null; paint(); await showNotice("Settings saved.", { title: "Saved", icon: "✓" }); } return; }
-    if (name === "reset") { const w = await askText("The draw and all results are deleted for good. Players and questions stay.\n\nType RESET to confirm.", { title: "Reset the Cup?", icon: "↺", ok: "Reset", danger: true, max: 10 }); if (w !== null && await send({ action: "cup_reset", confirm: w })) { st.tab = "stage"; paint(); } return; }
+    if (name === "reset") { const w = await askText("The draw, all results and the entries are deleted for good. Players, their codes and the questions stay.\n\nType RESET to confirm.", { title: "Reset the Cup?", icon: "↺", ok: "Reset", danger: true, max: 10 }); if (w !== null && await send({ action: "cup_reset", confirm: w })) { st.tab = "stage"; paint(); } return; }
     if (name === "q-new") { st.edit = { question: "", options: ["", "", "", "", ""], correct: null, image_url: "" }; return paint(); }
     if (name === "q-edit") { const q = st.bank.find((x) => x.id === b.dataset.id); st.edit = { ...q, options: [...q.options, "", "", "", "", ""].slice(0, Math.max(5, q.options.length)) }; st.paste = null; paint(); dlg.querySelector(".cup-editor").scrollIntoView({ block: "center" }); return; }
     if (name === "q-del") { if (await askConfirm("This question is deleted for good.", { title: "Delete the question?", icon: "🗑", ok: "Delete", danger: true }) && await send({ action: "cup_delete_question", id: b.dataset.id })) await loadBank(); return; }
@@ -426,7 +524,16 @@ export function createCupAdmin({ api, mediaToken, joinHtml }) {
     }
     if (name === "paste") { st.paste = ""; st.edit = null; return paint(); }
     if (name === "paste-save") {
-      st.paste = dlg.querySelector("#cupPaste").value; const list = pasted(), bad = badOf(list);
+      st.paste = dlg.querySelector("#cupPaste").value;
+      const parts = parseBank(st.paste);
+      if (parts.length) {
+        const wrong = parts.find((x) => !x.stage || !x.questions.length || badOf(x.questions) >= 0);
+        if (wrong) { st.err = !wrong.stage ? `Unknown heading: ${wrong.name}` : `${wrong.name}: ${wrong.questions.length ? `question ${badOf(wrong.questions) + 1} is missing choices or its answer` : "no questions found"}.`; return paint(); }
+        // Parts already saved leave the box, so a second try never saves them twice.
+        while (parts.length) { const x = parts[0]; if (!await send({ action: "cup_add_questions", stage: x.stage, pot: x.pot, questions: x.questions })) return; parts.shift(); st.paste = parts.map((y) => y.text).join("\n"); }
+        st.paste = null; await loadBank(); return;
+      }
+      const list = pasted(), bad = badOf(list);
       if (!list.length || bad >= 0) { st.err = list.length ? `Question ${bad + 1} needs at least 2 choices and an answer line, e.g. "Answer: B".` : "No questions were found."; return paint(); }
       if (await send({ action: "cup_add_questions", ...st.set, questions: list })) { st.paste = null; await loadBank(); }
       return;
@@ -455,7 +562,7 @@ export function createCupAdmin({ api, mediaToken, joinHtml }) {
     dlg.addEventListener("input", (e) => {
       const t = e.target;
       if (t.dataset.cfg) { st.form ||= JSON.parse(JSON.stringify(st.cup.settings)); const [s, k] = t.dataset.cfg.split("."); st.form[s][k] = Number(t.value); }
-      if (t.id === "cupPaste") { const l = pasted(), bad = badOf(l); dlg.querySelector("#cupPasteInfo").textContent = l.length ? `${plural(l.length, "question")} found${bad >= 0 ? `. Question ${bad + 1} is missing choices or its answer.` : ", all with an answer ✓"}` : ""; }
+      if (t.id === "cupPaste") { const parts = parseBank(t.value); if (parts.length) { dlg.querySelector("#cupPasteInfo").textContent = parts.map((x) => `${x.name}: ${x.stage ? x.questions.length + (badOf(x.questions) >= 0 ? " ⚠" : " ✓") : "unknown heading ⚠"}`).join(" · "); return; } const l = pasted(), bad = badOf(l); dlg.querySelector("#cupPasteInfo").textContent = l.length ? `${plural(l.length, "question")} found${bad >= 0 ? `. Question ${bad + 1} is missing choices or its answer.` : ", all with an answer ✓"}` : ""; }
       if (t.id === "cupFind") { st.find = t.value; paint(); const i = dlg.querySelector("#cupFind"); i.focus(); i.setSelectionRange(st.find.length, st.find.length); }
     });
     dlg.addEventListener("change", async (e) => {

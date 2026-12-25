@@ -1,10 +1,10 @@
 // Admin page for public live events: create an event, share its link/QR, run its questions.
 import { supabaseClient } from "./supabase-client.js";
-import { askText, askConfirm, showNotice } from "./acl-dialog.js?v=20261225a";
-import { startLive } from "./acl-live-core.js?v=20261225a";
-import { createGameAdmin } from "./acl-live-game.js?v=20261225a";
-import { createEcgAdmin } from "./acl-live-ecg.js?v=20261225a";
-import { createCupAdmin } from "./acl-live-cup.js?v=20261225a";
+import { askText, askConfirm, showNotice } from "./acl-dialog.js?v=20261225b";
+import { startLive } from "./acl-live-core.js?v=20261225b";
+import { createGameAdmin } from "./acl-live-game.js?v=20261225b";
+import { createEcgAdmin } from "./acl-live-ecg.js?v=20261225b";
+import { createCupAdmin } from "./acl-live-cup.js?v=20261225b";
 
 const API = "https://acl-neon-api.drmohamedalaa90.workers.dev";
 const PUBLIC_BASE = new URL("live.html", location.href).href.split("?")[0];
@@ -289,7 +289,7 @@ async function runEvent() {
     document.getElementById("ecgOpen")?.addEventListener("click", () => void ecgAdmin.open());
     // The Cardio Rescue Cup shows only in Cardio Rescue events.
     if (/cardio\s*rescue/i.test(eventInfo?.title || "")) {
-      const cup = createCupAdmin({ api: eventApi, mediaToken: async () => (await tokens())[0] || "", joinHtml: () => joinHtml(true, namesSession) });
+      const cup = createCupAdmin({ api: eventApi, mediaToken: async () => (await tokens())[0] || "", linkOf: joinLink, qrSvg });
       document.getElementById("cupOpen")?.addEventListener("click", () => void cup.open());
     } else document.getElementById("cupOpen")?.remove();
     document.getElementById("guestsOpen")?.addEventListener("click", () => void openGuests(eventParam));
