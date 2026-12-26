@@ -1,4 +1,5 @@
 import { ACL_CONFIG } from "./config.js";
+import { createDataFetch } from "./acl-data-fetch.js";
 import {
   createClient,
   SupabaseAuthAdapter
@@ -11,7 +12,8 @@ const neonClient = createClient({
     allowAnonymous: true
   },
   dataApi: {
-    url: ACL_CONFIG.neonDataApiUrl
+    url: ACL_CONFIG.neonDataApiUrl,
+    options: { global: { fetch: createDataFetch({ directUrl: ACL_CONFIG.neonDataApiUrl }) } }
   }
 });
 
