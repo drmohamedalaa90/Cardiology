@@ -2,7 +2,7 @@
 // Rules are enforced by the Worker (worker/src/live-ecg.js); this page only shows them and reports
 // when the screen is left. Each ECG is bound to a random "view" id kept only in this page's memory,
 // so a reload or another device can never bring a seen ECG back.
-import { askConfirm as baseConfirm, showNotice as baseNotice, askText as baseText } from "./acl-dialog.js?v=20261226a";
+import { askConfirm as baseConfirm, showNotice as baseNotice, askText as baseText } from "./acl-dialog.js?v=20261226b";
 // Pop-ups in the ECG Demystified look (monitor green), not the CardioCoin blue and gold.
 const askConfirm = (text, opts = {}) => baseConfirm(text, { theme: "ecg", ...opts });
 const showNotice = (text, opts = {}) => baseNotice(text, { theme: "ecg", ...opts });
