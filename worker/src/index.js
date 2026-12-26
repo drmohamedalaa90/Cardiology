@@ -5,6 +5,7 @@ import bcrypt from "bcryptjs";
 import postgres from "postgres";
 import { createRemoteJWKSet, jwtVerify, SignJWT } from "jose";
 import { handleHallPoll, handleHallSocket, handleEventPublic, handleEventAdmin, HallLive } from "./hall-live.js";
+import { handleDataGate, DATA_PREFIX } from "./data-gate.js";
 var AUTH_BASE = "https://ep-mute-sky-zantnre1.neonauth.c-2.eu-west-2.aws.neon.tech/neondb/auth";
 var jwks = createRemoteJWKSet(new URL(AUTH_BASE + "/.well-known/jwks.json"));
 var ALLOWED_ORIGINS = new Set(["https://drmohamedalaa90.github.io", "https://acl-google-test.pages.dev"]);
@@ -113,6 +114,7 @@ var index_default = {
     const url = new URL(request.url);
     const origin = request.headers.get("Origin") || "";
     if (url.pathname === "/live/hall") return handleHallSocket(request, env, url, ALLOWED_ORIGINS);
+    if (url.pathname.startsWith(DATA_PREFIX)) return handleDataGate(request, url, ALLOWED_ORIGINS);
     if (request.method === "OPTIONS") {
       if (!ALLOWED_ORIGINS.has(origin)) return new Response(null, { status: 403 });
       return new Response(null, {
