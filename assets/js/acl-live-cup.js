@@ -1,7 +1,7 @@
 // Cardio Rescue Cup: the phone tab (register, answer, follow) and the host's big screen (questions, scores, draw, bracket).
 // Everything that decides a result lives in the Worker (worker/src/live-cup.js); this page only shows it.
-import { drawFilm, finalFilm, cue, sound } from "./acl-cup-films.js?v=20261226b";
-import { askConfirm as baseConfirm, showNotice as baseNotice, askText as baseText } from "./acl-dialog.js?v=20261226b";
+import { drawFilm, finalFilm, cue, sound } from "./acl-cup-films.js?v=20261226c";
+import { askConfirm as baseConfirm, showNotice as baseNotice, askText as baseText } from "./acl-dialog.js?v=20261226c";
 const askConfirm = (t, o = {}) => baseConfirm(t, o), showNotice = (t, o = {}) => baseNotice(t, o), askText = (t, o = {}) => baseText(t, o);
 
 const API = "https://acl-neon-api.drmohamedalaa90.workers.dev";
@@ -399,7 +399,7 @@ export function createCupAdmin({ api, mediaToken, linkOf, qrSvg }) {
   // The Cup's own link and QR, separate from the lectures and CardioCoin.
   const shareHtml = (c) => (c.join_code ? `<div class="cup-share"><div class="cup-qr">${qrSvg(linkOf(c.join_code))}</div><div><small>CUP CODE</small><strong>${esc(c.join_code)}</strong><span>${esc(linkOf(c.join_code).replace(/^https?:\/\//, ""))}</span><div class="cup-sharebtns">${btn("copy", "🔗 Copy link", "is-small")}${btn("qr", "⬇ QR image", "is-small")}</div></div></div>` : "");
   function stageHtml() {
-    const c = st.cup, big = (title, sub = "") => `<div class="cup-title"><h2>Full time!</h2>${sub ? `<p>${sub}</p>` : ""}</div>`;
+    const c = st.cup, big = (title, sub = "") => `<div class="cup-title"><h2>${title}</h2>${sub ? `<p>${sub}</p>` : ""}</div>`;
     if (c.on) return showHtml(c.on);
     // The Year Cup has its own page, so no page needs scrolling.
     if (st.years) return `${big("🎓 Year Cup", "Average of the best 5 in qualifying + 10 per knockout win")}<section class="cup-yearbox">${yearTable(c.years)}</section><div class="cup-actions">${btn("years", "◀ Back", "is-main is-big")}</div>`;
