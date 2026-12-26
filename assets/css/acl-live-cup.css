@@ -205,5 +205,6 @@
 @media(prefers-reduced-motion:reduce){.cup-board-side.is-win,.cup-score b.is-shown{animation:none}}
 .is-level .cup-duels{width:min(1500px,96%);margin:3vh auto}.is-level .cup-duel-score b{color:#c00022}.is-level .cup-duel{animation:cup-pop .6s cubic-bezier(.2,1.6,.4,1)}.is-level>p{line-height:1.6}.cup-duo{font-size:clamp(1.2rem,2.4vw,2.6rem);font-weight:800;color:var(--gold)}
 @media(prefers-reduced-motion:reduce){.is-level .cup-duel{animation:none}}
+.is-level .cup-duel-score b{font-size:clamp(1.6rem,3.2vw,4rem);line-height:1.05}.is-level .is-end .cup-duel-score b{color:#0a0a12}
 .is-level [data-sent]{display:none}.is-level .cup-duel-side{min-height:20vh}.is-level .cup-duels.n1 .cup-duel-side span{font-size:clamp(1.5rem,3.4vw,4rem)}
 .cup-score{position:relative;z-index:2}

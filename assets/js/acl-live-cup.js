@@ -338,7 +338,7 @@ export function createCupAdmin({ api, mediaToken, linkOf, qrSvg }) {
 
   /* ---------- the running round: question, percentages, matches ---------- */
   const toldKey = (o) => o.heat.id + ":" + o.i;
-  const showMoment = (o) => (o.phase !== "q" ? o.phase : o.over ? (st.told !== toldKey(o) ? "held" : st.level === toldKey(o) && o.drawn ? "level" : "over") : now() < o.opens ? "soon" : now() < o.ends ? "open" : "closing");
+  const showMoment = (o) => (o.phase !== "q" ? o.phase : o.over ? (st.told !== toldKey(o) ? "held" : st.level === toldKey(o) ? "level" : "over") : now() < o.opens ? "soon" : now() < o.ends ? "open" : "closing");
   const drawnShow = () => { const o = st.cup?.on; return o ? [o.heat.id, o.v, showMoment(o)].join() : ""; };
   const sideHtml = (m, x, left) => `<div class="cup-duel-side pot-${x.pot}"><span dir="auto">${esc(x.name)}</span><small>${POTS[x.pot]} <i data-sent="${x.id}">${x.sent ? "✓ answered" : ""}</i></small></div>`;
   // In extra questions only the matches still being played are on the screen.
@@ -367,13 +367,14 @@ export function createCupAdmin({ api, mediaToken, linkOf, qrSvg }) {
         ${ko ? duels(o) : `<ul class="cup-cast">${o.players.slice(0, 32).map((p) => `<li class="pot-${p.pot}" dir="auto">${esc(shortName(p.name))}</li>`).join("")}${o.players.length > 32 ? `<li>+ ${o.players.length - 32} more</li>` : ""}</ul>`}</div><div class="cup-actions">${step("next", "▶ Question 1")}${cancel}</div>`;
     }
     if (on === "soon") return `<div class="cup-live-q is-soon">${head("")}<h2>${num}</h2>${o.extra ? `<p class="cup-duo">${playing(o).map((m) => `<span dir="auto">${esc(shortName(m.a.name))}</span> vs <span dir="auto">${esc(shortName(m.b.name))}</span>`).join("<br>")}</p>` : ""}${o.extra >= 3 ? "<p>From now on, speed decides!</p>" : ""}<strong class="cup-count" data-count="${o.opens}">3</strong></div>`;
-    // The hall hears which match is level, and its players get ready. The other match keeps its secret.
+    // Full time: every match is a draw or over. Nobody hears yet who won.
     const go = () => (o.spare ? step("extra", `⚡ Go to extra question ${o.next_extra}`) : `<p class="cup-note">No spare question is left. Add one in the Questions tab, or:</p>${step("rank", "Decide by the qualifying rank", "is-main", `data-force="1"`)}`);
     if (on === "level") {
-      const lv = o.matches.filter((m) => !m.winner), rest = o.matches.length > lv.length;
-      return `<div class="cup-live-q is-ready is-level pot-${pot}"><small>${heatName(h)}</small><h2>${o.extra ? "Still a draw!" : lv.length > 1 ? "Two draws!" : "It’s a draw!"}</h2>
-        <div class="cup-duels n${lv.length}">${lv.map((m) => `<article class="cup-duel">${sideHtml(m, m.a, true)}<div class="cup-duel-score"><b>=</b></div>${sideHtml(m, m.b, false)}</article>`).join("")}</div>
-        <p>Get ready for ${o.extra ? "another" : "an"} extra question. ${o.next_extra >= 3 ? "<b>Now speed counts: if both are right, the fastest wins!</b>" : "The first to lead wins."}${rest ? "<br>The result of the other match comes later." : ""}</p></div><div class="cup-actions">${go()}${cancel}</div>`;
+      const list = playing(o), lv = list.filter((m) => !m.winner), n = lv.length;
+      const title = !n ? (list.length > 1 ? "Both games are over!" : "Game over!") : n === list.length ? (o.extra ? "Still a draw!" : n > 1 ? "Two draws!" : "It’s a draw!") : "Full time!";
+      return `<div class="cup-live-q is-ready is-level pot-${pot}"><small>${heatName(h)}</small><h2>${title}</h2>
+        <div class="cup-duels n${list.length}">${list.map((m) => `<article class="cup-duel ${m.winner ? "is-end" : "is-tie"}">${sideHtml(m, m.a, true)}<div class="cup-duel-score"><b>${m.winner ? "GAME<br>OVER" : "DRAW"}</b></div>${sideHtml(m, m.b, false)}</article>`).join("")}</div>
+        <p>${n ? `${lv.map((m) => `<b dir="auto">${esc(shortName(m.a.name))}</b> and <b dir="auto">${esc(shortName(m.b.name))}</b>`).join(", ")}: get ready for ${o.extra ? "another" : "an"} extra question. ${o.next_extra >= 3 ? "<br><b>Now speed counts: if both are right, the fastest wins!</b>" : "The first to lead wins."}` : `We have ${o.matches.length > 1 ? "the winners" : "a winner"}. Who is it?`.replace("the winners. Who is it?", "the winners. Who are they?")}</p></div><div class="cup-actions">${n ? go() : step("rank", "🏁 Show the winner") + step("review", "📖 Review the answers", "")}${cancel}</div>`;
     }
     if (on === "rank") return `<div class="cup-live-q is-ready pot-${pot}"><small>RESULT</small><h2>${heatName(h)}</h2></div><div class="cup-actions">${btn("result", "🎬 Show the result", "is-main is-big")}${cancel}</div>`;
     const over = on === "over" || on === "rev", held = on === "held", shut = over || held, sum = o.answered || 0, pct = (i) => (sum ? Math.round((100 * o.counts[i]) / sum) : 0), rev = on === "rev";
@@ -382,8 +383,7 @@ export function createCupAdmin({ api, mediaToken, linkOf, qrSvg }) {
     const acts = held ? btn("told", "📊 Show the percentages", "is-main is-big") : !over ? (on === "open" ? step("stop", "⏹ Close the answers now", "") : "")
       : rev ? (o.i ? step("back", "◀", "") : "") + (o.i + 1 < o.asked ? step("next", "Next answer ▶") : step("rank", ko ? "🏁 Show the winner" : `🏆 Who qualified?`))
       : !last ? step("next", `▶ Question ${o.i + 2}`)
-      : ko && o.drawn ? btn("level", "🏁 Full time ▶", "is-main is-big")
-      : ko ? step("rank", "🏁 Show the winner") + step("review", "📖 Review the answers", "")
+      : ko ? btn("level", "🏁 Full time ▶", "is-main is-big")
       : step("review", "📖 Review the answers") + step("rank", "🏆 Straight to the result", "");
     return `<div class="cup-live-q ${ko && !rev ? "has-duel" : ""} ${shut ? "is-over" : ""} ${held ? "is-held" : ""}">${head(rev ? `Review · ${num}` : held ? "⏱ Time is over" : num, right)}${shut ? "" : `<div class="cup-time"><i id="cupHostBar"></i></div>`}
       <div class="cup-qmain ${q.image ? "has-img" : ""}"><h2 dir="auto" class="${q.text.length > 150 ? "is-long" : ""}">${esc(q.text)}</h2>${q.image ? `<img src="${esc(q.image)}" alt="Question image">` : ""}</div>${opts}
@@ -829,7 +829,7 @@ export function createCupAdmin({ api, mediaToken, linkOf, qrSvg }) {
     dlg.querySelectorAll("[data-secs]").forEach((n) => { n.textContent = Math.max(0, left); n.classList.toggle("is-low", left <= 5); });
     const bar = dlg.querySelector("#cupHostBar"); if (bar) { bar.style.width = Math.max(0, Math.min(100, (o.ends - now()) / (o.heat.seconds * 10))) + "%"; bar.classList.toggle("is-low", left <= 5); }
     const at = [o.heat.id, o.v, on, on === "open" && left <= 5 ? left : ""].join();
-    if (at !== st.heard) { st.heard = at; if (on === "soon") st.rung = false; if (on === "soon") cue("ready"); else if (on === "open") cue(left <= 5 && left > 0 ? "tick" : "open"); else if (on === "closing" || (on === "held" && !st.rung)) cue("time"); else if (on === "level") cue("roll"); else if (on === "over" && o.matches) cue("hit"); else if (on === "rev") setTimeout(() => cue("key"), 1500); if (on === "closing" || on === "held") st.rung = true; }
+    if (at !== st.heard) { st.heard = at; if (on === "soon") st.rung = false; if (on === "soon") cue("ready"); else if (on === "open") cue(left <= 5 && left > 0 ? "tick" : "open"); else if (on === "closing" || (on === "held" && !st.rung)) cue("time"); else if (on === "level") cue("hit"); else if (on === "over" && o.matches) cue("hit"); else if (on === "rev") setTimeout(() => cue("key"), 1500); if (on === "closing" || on === "held") st.rung = true; }
     if (drawnShow() !== st.painted && !st.busy) paint();
   }
   function loop() { clearTimeout(poll); poll = setTimeout(async () => { if (!dlg?.open) return; if (document.visibilityState === "visible" && !st.show && !st.busy && !dlg.querySelector(".cup-redo:focus")) await load(true); loop(); }, st.cup?.on?.phase === "q" && !st.cup.on.over ? 900 : 4000); }
