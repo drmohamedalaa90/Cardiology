@@ -33,6 +33,7 @@ const DEFAULTS = {
 };
 const LEVELS = [1, 2, 3, 5];               // easy, intermediate, hard, expert
 const GROUPS = [1, 2, 3, 4, 5, 0, 6, 7];   // the bracket from top to bottom; 0 = the four from the play-off
+const OPENERS = 3;       // the final: ordinary questions before its patient
 const LEAD_MS = 3000;    // "get ready": the question travels to every phone before it opens
 const RULES_MS = 7000;   // a special question first shows its rules
 const GRACE_MS = 1500;   // network delay allowed on top of a question's limit
@@ -56,7 +57,7 @@ export function settingsOf(raw) {
   const out = { size: [8, 16, 32].includes(Number(raw?.size)) ? Number(raw.size) : DEFAULTS.size };
   for (const k of STAGES) {
     const n = Math.round(Number(raw?.[k]?.n)), s = Math.round(Number(raw?.[k]?.s)), l = Number(raw?.[k]?.l);
-    out[k] = { n: n >= 1 && n <= 40 ? n : DEFAULTS[k].n, s: s >= 5 && s <= 300 ? s : DEFAULTS[k].s, l: LEVELS.includes(l) ? l : DEFAULTS[k].l, ...(SPECIAL[k] ? { x: raw?.[k]?.x !== false } : {}) };
+    out[k] = { n: n >= 1 && n <= 40 ? n : DEFAULTS[k].n, s: s >= 5 && s <= 300 ? s : DEFAULTS[k].s, l: LEVELS.includes(l) ? l : DEFAULTS[k].l, ...(SPECIAL[k] ? { x: raw?.[k]?.x !== false } : {}), ...(SPECIAL[k] === "case" ? { e: Number.isInteger(raw?.[k]?.e) && raw[k].e >= 0 && raw[k].e <= 10 ? raw[k].e : OPENERS } : {}) };
   }
   return out;
 }
@@ -273,7 +274,7 @@ async function bankCounts(sql, eventId) {
 // Each question is used once in the whole Cup: everybody has seen it.
 const fresh = (sql, eventId) => sql`NOT EXISTS (SELECT 1 FROM public.live_cup_heats h CROSS JOIN LATERAL jsonb_array_elements(h.sets -> '0') e WHERE h.event_id = ${eventId} AND e ->> 'id' = q.id::text)`;
 const plain = (sql) => sql`jsonb_typeof(q.options) = 'array'`;
-const plainPer = (cfg, stage) => (cfg.x && SPECIAL[stage] === "case" ? 0 : cfg.n - (cfg.x ? 1 : 0)); // ordinary questions of a match, without its special one
+const plainPer = (cfg, stage) => (cfg.x && SPECIAL[stage] === "case" ? cfg.e : cfg.n - (cfg.x ? 1 : 0)); // ordinary questions of a match, without its special one
 const asSet = (rows) => rows.map((r) => ({ id: r.id, q: r.question, o: r.options, c: r.correct, img: r.image_url || null }));
 async function takeSet(sql, eventId, stage, pot, n) {
   const rows = await sql`SELECT q.id::text AS id, q.question, q.options, q.correct, q.image_url FROM public.live_cup_questions q WHERE q.event_id = ${eventId} AND q.stage = ${stage} AND q.pot = ${pot} AND ${plain(sql)} AND ${fresh(sql, eventId)} ORDER BY q.position, q.created_at LIMIT ${n}`;
@@ -317,11 +318,11 @@ const entriesAt = (sql, h, i) => sql`SELECT a.player_id::text AS id, e FROM publ
 
 // What everybody may know about the running round. This same object goes out in the live message.
 async function playView(sql, d, h) {
-  const r = h.run, set = await setOf(sql, h), out = { heat: heatView(h), special: set[0]?.m ? "case" : set[h.count - 1]?.k || null, phase: r.phase, v: r.v, i: r.i, asked: r.asked, extra: Math.max(0, r.i - h.count + 1), opens: r.opens, ends: r.ends,
+  const r = h.run, set = await setOf(sql, h), out = { heat: heatView(h), special: set.some((q) => q.m) ? "case" : set[h.count - 1]?.k || null, phase: r.phase, v: r.v, i: r.i, asked: r.asked, extra: Math.max(0, r.i - h.count + 1), opens: r.opens, ends: r.ends,
     who: h.stage === "q" ? { pot: h.pot } : h.stage === "p" ? { playoff: true } : { ids: racers(d, h).map((p) => p.id) } };
   if (r.phase === "q" || r.phase === "rev") {
     const q = set[r.i];
-    if (q) out.question = { text: q.q, options: q.o, image: q.img, ...(q.k ? publicSpecial(q) : {}), ...(q.m ? { monitor: q.m, double: q.w === 2 } : {}) };
+    if (q) out.question = { text: q.q, options: q.o, image: q.img, ...(q.k ? publicSpecial(q) : {}), ...(q.m ? { monitor: q.m, double: q.w === 2, first: !set[r.i - 1]?.m } : {}) };
     if (q && r.phase === "rev") out.key = q.k ? revealOf(q) : q.c;
     // A special answer is judged here only (the host may have accepted a spelling), so the phones are told who was right.
     if (q?.k && r.phase === "rev") out.right = (await entriesAt(sql, h, r.i)).filter((x) => x.e.ok).map((x) => x.id);
@@ -513,7 +514,7 @@ async function closeHeat(sql, d, h) {
 // One step of the show. `v` is the step the host's screen was showing, so a double click never skips a question.
 async function step(sql, d, eventId, h, what, force) {
   const r = h.run, now = Date.now(), over = shut(h, now), ko = ROUNDS.includes(h.stage), last = r.asked >= h.count, no = (code, message) => ({ code, message });
-  const set = await setOf(sql, h), open = (i) => { const sp = set[i]?.k, opens = now + (sp || (set[i]?.m && (!i || set[i].w)) ? RULES_MS : LEAD_MS); return { phase: "q", i, asked: i + 1, opens, ends: opens + (sp ? secondsOf(set[i]) : h.seconds) * 1000 }; };
+  const set = await setOf(sql, h), open = (i) => { const sp = set[i]?.k, opens = now + (sp || (set[i]?.m && (!set[i - 1]?.m || set[i].w)) ? RULES_MS : LEAD_MS); return { phase: "q", i, asked: i + 1, opens, ends: opens + (sp ? secondsOf(set[i]) : h.seconds) * 1000 }; };
   let to = null, extra = null;
   if (r.phase === "q" && !over && what !== "stop") return no("still_open", "This question is still open.");
   const drawn = async () => {
@@ -679,7 +680,8 @@ export async function cupAdmin({ sql, env, origin, reply, body, event, method, u
       let set = null; const n = plainPer(cfg, stage), story = cfg.x && SPECIAL[stage] === "case" ? await takeCase(sql, event.id) : null, special = cfg.x && !story ? await takeSpecial(sql, event.id, stage) : null;
       if (story && story.length < 3) return fail("few_questions", "The final follows one patient: add at least 3 decisions of “Save the patient” in the Questions tab, or switch it off in Settings.");
       if (cfg.x && !story && !special) return fail("few_questions", `${stageName(stage)}: every match needs its own ${{ who: "“Who am I?”", order: "“Arrange”", near: "“Closest number”" }[SPECIAL[stage]]} question. Add one in the Questions tab, or switch it off in Settings.`);
-      if (story) set = story; else for (const pot of pots) set ||= await takeSet(sql, event.id, stage, pot, n);
+      for (const pot of pots) set ||= await takeSet(sql, event.id, stage, pot, n);
+      if (set && story) set = [...set, ...story];
       if (set && special) set = [...set, special];
       if (!set) return fail("few_questions", `${stageName(stage)}${stage === "q" ? " · " + POTS[unit] : ""} needs ${n} new questions${ROUNDS.includes(stage) ? " for every match" : ""}. Add them in the Questions tab, or ask fewer in Settings.`);
       const run = { v: 1, phase: "ready", i: 0, asked: 0, opens: 0, ends: 0 };
