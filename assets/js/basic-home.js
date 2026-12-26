@@ -545,7 +545,9 @@ async function loadBasicNews(){
   }
 
   const {data,error}=await query;
-  if(error){
+  // Username/password sign-ins are anonymous to the data service: it answers with an empty list, not an error.
+  const hiddenFromLegacy=!data?.length&&session.user.app_metadata?.provider==="acl_legacy";
+  if(error||hiddenFromLegacy){
     console.warn("BASIC NEWS: legacy API unavailable; restoring archived Supabase announcements.",error);
     try{
       const response=await fetch("./assets/data/acl-announcements-recovered.json",{cache:"no-store"});
