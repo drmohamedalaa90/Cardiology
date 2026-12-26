@@ -1,6 +1,7 @@
 // Cardio Rescue Cup: the phone tab (register, answer, follow) and the host's big screen (questions, scores, draw, bracket).
 // Everything that decides a result lives in the Worker (worker/src/live-cup.js); this page only shows it.
 import { drawFilm, finalFilm, cue, sound } from "./acl-cup-films.js?v=20261226d";
+import { RHYTHMS, monitorHtml, runMonitors } from "./acl-live-monitor.js?v=20261226d";
 import { askConfirm as baseConfirm, showNotice as baseNotice, askText as baseText } from "./acl-dialog.js?v=20261226d";
 const askConfirm = (t, o = {}) => baseConfirm(t, o), showNotice = (t, o = {}) => baseNotice(t, o), askText = (t, o = {}) => baseText(t, o);
 
@@ -50,16 +51,18 @@ const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 const chip = (pot) => `<i class="cup-chip pot-${pot}">${POTS[pot] || ""}</i>`;
 const nameOk = (v) => v.trim().split(/\s+/).filter((w) => (w.match(/\p{L}/gu) || []).length >= 2).length >= 3;
 
-// The special question that closes the obligatory ones: round of 16, 8 and 4 (worker/src/cup-special.js).
-const SPECIAL = { r16: "who", r8: "order", r4: "near" };
-const KINDS = { who: "🕵️ Who am I?", order: "🔢 Arrange", near: "🎯 Closest number" };
+// The special question that closes the obligatory ones in the rounds of 16, 8 and 4, and the one patient of the final (worker/src/cup-special.js).
+const SPECIAL = { r16: "who", r8: "order", r4: "near", r2: "case" };
+const KINDS = { who: "🕵️ Who am I?", order: "🔢 Arrange", near: "🎯 Closest number", case: "🫀 Save the patient" };
 const RULES = {
+  case: "One patient, from arrival to discharge. Watch the monitor: it changes with every decision. <b>The last decision counts double!</b>",
   who: "A new clue every 6 seconds, from hard to easy, and each one costs a point: <b>4, 3, 2, 1</b>. <b>One try!</b> Write the <b>full name</b> or a <b>standard abbreviation</b> only.",
   order: "Put the steps in the right order. <b>All</b> must be right. If both are right, the faster takes the point.",
   near: "The closest number takes the point. <b>Exactly right counts double!</b>"
 };
 const worthOf = (q, i) => q.options.length - i; // the points while clue i is the newest one
-const amount = (x, n) => n + (x.unit ? " " + x.unit : "");
+const isTop = (x, n) => !!x.top && n === x.hi; // the end of the line can have a name, e.g. "Forever"
+const amount = (x, n) => (isTop(x, n) ? x.top : n) + (x.unit && !isTop(x, n) ? " " + x.unit : "");
 const sayOf = (q, s) => (q.kind === "who" ? s : q.kind === "near" ? amount(q, s) : q.kind ? s.map((i) => q.options[i]).join(" → ") : `${LETTERS[s]}. ${q.options[s]}`);
 
 function yearTable(years) {
@@ -218,7 +221,7 @@ export function createCupGuest({ api, host, onChange }) {
   const racing = (p) => (p.who.ids ? p.who.ids.includes(st.cup.me.id) : p.who.playoff ? st.cup.me.playoff : p.who.pot === st.cup.me.pot);
   function playHtml(p, last) {
     const h = p.heat, on = moment(), mine = racing(p), foe = mine && last && isKo(h.stage) ? (last.a.id === st.cup.me.id ? last.b : last.a) : null, top = `<span class="cup-live">● LIVE</span>`;
-    if (on === "ready") return `<div class="cup-call ${mine ? "is-gold" : ""}">${top}<h3>${heatName(h)}</h3>${mine ? `<p class="cup-race">⚔ This is YOUR round!</p>` : `<p><b>Play along!</b> This round is not yours, but every correct answer of yours counts too.</p>`}${foe ? `<p>You play <b dir="auto">${esc(foe.name)}</b> ${chip(foe.pot)}</p>` : ""}<p>${plural(h.count, "question")} · ${h.seconds} s each. ${p.special ? `The last one is special: <b>${KINDS[p.special]}</b>` : ""} They open here and on the big screen together. ${isKo(h.stage) ? "1 point per correct answer. If it is a draw: extra questions, and from the 3rd one the fastest wins." : "Most correct first, then the fastest!"}</p></div>`;
+    if (on === "ready") return `<div class="cup-call ${mine ? "is-gold" : ""}">${top}<h3>${heatName(h)}</h3>${mine ? `<p class="cup-race">⚔ This is YOUR round!</p>` : `<p><b>Play along!</b> This round is not yours, but every correct answer of yours counts too.</p>`}${foe ? `<p>You play <b dir="auto">${esc(foe.name)}</b> ${chip(foe.pot)}</p>` : ""}<p>${plural(h.count, "question")} · ${h.seconds} s each. ${p.special === "case" ? `<b>${KINDS.case}</b>: one patient, and the last decision counts double.` : p.special ? `The last one is special: <b>${KINDS[p.special]}</b>` : ""} They open here and on the big screen together. ${isKo(h.stage) ? "1 point per correct answer. If it is a draw: extra questions, and from the 3rd one the fastest wins." : "Most correct first, then the fastest!"}</p></div>`;
     if (on === "sent") return `<div class="cup-call">${top}<h3>✓ ${p.question.kind ? "Your answer" : "Answer " + LETTERS[mineAt(p)]} is locked</h3><p dir="auto">${esc(p.question.kind ? sayOf(p.question, mineAt(p)) : p.question.options[mineAt(p)])}</p><p>Look at the big screen: the next question opens here.</p></div>`;
     if (on === "late") return `<div class="cup-call">${top}<h3>⏱ Time is over</h3><p>No answer for this one. The next question opens here.</p></div>`;
     if (on === "rev" && p.question?.kind) {
@@ -231,16 +234,16 @@ export function createCupGuest({ api, host, onChange }) {
   const numberOf = (p) => (p.extra ? `⚡ Extra question ${p.extra}` : `Question ${p.i + 1} of ${p.heat.count}`);
   function questionHtml() {
     const p = play(), q = p.question;
-    if (moment() === "soon") return `<section class="cup-card cup-q is-soon"><p>${esc(heatName(p.heat))}</p><h3>${numberOf(p)}</h3><strong data-count="${p.opens}">${Math.max(1, Math.ceil((p.opens - now()) / 1000))}</strong>${q?.kind ? `<h3>${KINDS[q.kind]}</h3><p>${RULES[q.kind]}</p>` : ""}<p>Get ready…${p.extra >= 3 ? " Speed counts now!" : ""}</p></section>`;
+    if (moment() === "soon") return `<section class="cup-card cup-q is-soon"><p>${esc(heatName(p.heat))}</p><h3>${numberOf(p)}</h3><strong data-count="${p.opens}">${Math.max(1, Math.ceil((p.opens - now()) / 1000))}</strong>${q?.kind ? `<h3>${KINDS[q.kind]}</h3><p>${RULES[q.kind]}</p>` : q?.monitor && !p.i ? `<h3>${KINDS.case}</h3><p>${RULES.case}</p>` : q?.double ? `<h3>Last decision: double points!</h3>` : ""}<p>Get ready…${p.extra >= 3 ? " Speed counts now!" : ""}</p></section>`;
     if (q.kind) return specialHtml(p, q);
     return `<section class="cup-card cup-q"><div class="cup-qtop"><span>${numberOf(p)}</span><b data-until="${p.ends}">${clock(p.ends - now())}</b></div>
-      <div class="cup-time"><i id="cupBar"></i></div><h2 dir="auto">${esc(q.text)}</h2>${q.image ? `<img src="${esc(q.image)}" alt="Question image">` : ""}
+      <div class="cup-time"><i id="cupBar"></i></div>${q.monitor ? monitorHtml(q.monitor) : ""}${q.double ? `<p class="cup-x2">Double points</p>` : ""}<h2 dir="auto">${esc(q.text)}</h2>${q.image ? `<img src="${esc(q.image)}" alt="Question image">` : ""}
       <div class="cup-options" role="radiogroup" aria-label="Choices">${q.options.map((o, i) => `<button type="button" role="radio" aria-checked="${st.picked === i}" data-pick="${i}"><b>${LETTERS[i]}</b><span dir="auto">${esc(o)}</span></button>`).join("")}</div>
       <button type="button" class="cup-go" data-cup="answer" ${st.picked === null || st.busy ? "disabled" : ""}>${st.busy ? "Sending…" : "Send answer"}</button>${err()}</section>`;
   }
 
   function specialHtml(p, q) {
-    const d = draft(), big = q.step * 10, body = q.kind === "who"
+    const d = draft(), big = q.step * ((q.hi - q.lo) / q.step > 40 ? 10 : 5), body = q.kind === "who"
       ? `<ol class="cup-clues">${q.options.map((c, i) => `<li data-clue="${p.opens + i * q.every}" class="${now() >= p.opens + i * q.every ? "is-on" : ""}" dir="auto">${esc(c)}</li>`).join("")}</ol>
         <label for="cupWho">I am… <small id="cupWorth"></small></label><input id="cupWho" maxlength="60" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="send" placeholder="Write your answer" value="${esc(d.text)}"><p class="cup-only"><b>Full name</b> or <b>standard abbreviation</b> only. One try!</p>`
       : q.kind === "order"
@@ -267,7 +270,7 @@ export function createCupGuest({ api, host, onChange }) {
     else if (!st.cup || (!st.cup.exists && !st.cup.me)) host.innerHTML = `${crest("Coming soon")}`;
     else host.innerHTML = `<div class="cup-phone">${st.cup.me?.entered && inQuestion() ? questionHtml() : screen()}</div>`;
     if (["cupName", "cupFirst", "cupCode", "cupWho"].includes(typing)) { const i = document.getElementById(typing); i?.focus(); if (typing !== "cupCode") i?.setSelectionRange(caret, caret); else i?.setSelectionRange(i.value.length, i.value.length); }
-    tick();
+    tick(); runMonitors();
   }
   function tick() {
     host.querySelectorAll("[data-until]").forEach((n) => { n.textContent = clock(Number(n.dataset.until) - now()); });
@@ -350,17 +353,19 @@ export function parseQuestions(text) {
 }
 
 // A whole bank in one paste: a heading line such as "=== Year 1 ===" or "=== Round of 32 ===" starts each part.
-const BANK_PARTS = { "year 1": ["q", 1], "year 2": ["q", 2], "year 3": ["q", 3], "year 4": ["q", 4], "year 5": ["q", 5], "intern 1": ["q", 6], "intern 2": ["q", 7], "play-off": ["p", 0], "round of 32": ["r32", 0], "round of 16": ["r16", 0], "round of 8": ["r8", 0], "round of 4": ["r4", 0], final: ["r2", 0], "who am i?": ["r16", 0, "who"], arrange: ["r8", 0, "order"], "closest number": ["r4", 0, "near"] };
+const BANK_PARTS = { "year 1": ["q", 1], "year 2": ["q", 2], "year 3": ["q", 3], "year 4": ["q", 4], "year 5": ["q", 5], "intern 1": ["q", 6], "intern 2": ["q", 7], "play-off": ["p", 0], "round of 32": ["r32", 0], "round of 16": ["r16", 0], "round of 8": ["r8", 0], "round of 4": ["r4", 0], final: ["r2", 0], "who am i?": ["r16", 0, "who"], arrange: ["r8", 0, "order"], "closest number": ["r4", 0, "near"], "save the patient": ["r2", 0, "case"] };
 // The special questions: a numbered question, then lines such as "Clue: ...", "Answers: a | b", "Step: ...", "Number: 120".
 export function parseSpecial(kind, text) {
   const out = []; let q = null;
   for (const raw of String(text).split(/\r?\n/)) {
-    const line = raw.trim(), m = line.match(/^(clue|answers?|step|number|range|jump|unit)\s*:\s*(.+)$/i), n = line.match(/^\d+\s*[).:\-]\s*(.+)$/);
-    if (n) { q = { kind, question: n[1], clues: [], answers: [], steps: [], number: "", lo: "", hi: "", step: 1, unit: "" }; out.push(q); continue; }
+    const line = raw.trim(), m = line.match(/^(clue|answers?|step|number|range|jump|unit|top|monitor|after|then)\s*:\s*(.+)$/i), n = line.match(/^\d+\s*[).:\-]\s*(.+)$/), o = kind === "case" && line.match(/^[A-F]\)\s*(.+)$/);
+    if (n) { q = { kind, question: n[1], clues: [], answers: [], steps: [], number: "", lo: "", hi: "", step: 1, unit: "", top: "", choices: [], monitor: "", after: "", then: "" }; out.push(q); continue; }
+    if (o && q) { q.choices.push(o[1]); continue; }
     if (!m || !q) continue;
     const k = m[1].toLowerCase(), v = m[2].trim();
+    if (kind === "case" && k === "answer") { const i = "ABCDEF".indexOf(v[0].toUpperCase()); if (q.choices[i]) q.choices[i] += " ✓"; continue; }
     if (k === "clue") q.clues.push(v); else if (k.startsWith("answer")) q.answers.push(...v.split("|").map((x) => x.trim()).filter(Boolean)); else if (k === "step") q.steps.push(v);
-    else if (k === "number") q.number = Number(v); else if (k === "jump") q.step = Number(v); else if (k === "unit") q.unit = v;
+    else if (k === "number") q.number = Number(v); else if (k === "jump") q.step = Number(v); else if (["unit", "top", "monitor", "after", "then"].includes(k)) q[k] = v;
     else { const r = v.match(/(-?\d+)\s*(?:to|-)\s*(-?\d+)/i); if (r) { q.lo = Number(r[1]); q.hi = Number(r[2]); } }
   }
   return out;
@@ -412,7 +417,7 @@ export function createCupAdmin({ api, mediaToken, linkOf, qrSvg }) {
   const markBtn = (text, ok, label) => btn("mark", label, "is-small is-mark", `data-text="${esc(text)}" data-ok="${ok ? 1 : ""}"`);
   const saidHtml = (r, x) => {
     const e = r.said[x.id], o = st.cup.on, k = o.question.kind; if (!e) return `<p class="cup-said is-no">no answer</p>`;
-    const mark = k === "near" ? (e.ok ? "· 🎯 exactly right, x2" : `· off by ${amount(o.question, e.d)}`) : e.ok ? `✓ ${k === "who" ? plural(e.p, "point") : "right"} · ${secs(e.ms)}` : k === "order" ? "✗ wrong order" : "✗";
+    const mark = k === "near" ? (e.ok ? "· 🎯 exactly right, x2" : isTop(o.question, e.s) || isTop(o.question, o.reveal.key) ? "· not exact" : `· off by ${amount(o.question, e.d)}`) : e.ok ? `✓ ${k === "who" ? plural(e.p, "point") : "right"} · ${secs(e.ms)}` : k === "order" ? "✗ wrong order" : "✗";
     return `<p class="cup-said ${e.ok ? "is-ok" : k === "near" ? "" : "is-no"}">${k === "order" ? "" : `<b dir="auto">${esc(e.text)}</b> `}${mark}</p>${k === "who" && !o.extra && o.phase === "q" ? (e.ok ? (e.m ? markBtn(e.text, false, "↩ Undo") : "") : markBtn(e.text, true, "✓ Mark it correct")) : ""}`;
   };
   function specialShow(o, over, rev) {
@@ -420,7 +425,7 @@ export function createCupAdmin({ api, mediaToken, linkOf, qrSvg }) {
     if (q.kind === "who") return `<div class="cup-sp"><h2>${r ? `I am <b dir="auto">${esc(r.key)}</b>` : "Who am I?"}</h2>${r ? "" : `<p class="cup-only">✍️ Full name or standard abbreviation only · one try</p>`}<ol class="cup-spclues">${q.options.map((c, i) => `<li ${over || o.over ? "" : `data-clue="${o.opens + i * q.every}"`} class="${on(i) ? "is-on" : ""}"><b class="is-pts">${worthOf(q, i)}<small>${worthOf(q, i) > 1 ? "POINTS" : "POINT"}</small></b><span dir="auto">${esc(c)}</span></li>`).join("")}</ol></div>`;
     if (q.kind === "order") return `<div class="cup-sp"><h2 dir="auto">${esc(q.text)}</h2><ol class="cup-spsteps ${r ? "is-key" : ""}">${(r ? r.key : q.options).map((x, i) => `<li style="--i:${i}"><b>${r ? i + 1 : "?"}</b><span dir="auto">${esc(x)}</span></li>`).join("")}</ol></div>`;
     const at = (n) => (100 * (n - q.lo)) / (q.hi - q.lo), two = r && !rev && o.matches ? [o.matches[0].a, o.matches[0].b] : [];
-    return `<div class="cup-sp"><h2 dir="auto">${esc(q.text)}</h2>${r ? `<strong class="cup-spn">${esc(amount(q, r.key))}</strong>` : ""}<div class="cup-line ${r ? "is-key" : ""}"><span>${esc(amount(q, q.lo))}</span><span>${esc(amount(q, q.hi))}</span>${r ? `<u style="left:${at(r.key)}%"></u>` : ""}${two.map((x, i) => (r.said[x.id] ? `<div class="pot-${x.pot} ${i ? "is-low" : ""}" style="left:${at(r.said[x.id].s)}%"><small dir="auto">${esc(firstOf(x.name))}</small><b>${r.said[x.id].s}</b></div>` : "")).join("")}</div></div>`;
+    return `<div class="cup-sp"><h2 dir="auto">${esc(q.text)}</h2>${r ? `<strong class="cup-spn">${esc(amount(q, r.key))}</strong>` : ""}<div class="cup-line ${r ? "is-key" : ""}"><span>${esc(amount(q, q.lo))}</span><span>${esc(amount(q, q.hi))}</span>${r ? `<u style="left:${at(r.key)}%"></u>` : ""}${two.map((x, i) => (r.said[x.id] ? `<div class="pot-${x.pot} ${i ? "is-low" : ""}" style="left:${at(r.said[x.id].s)}%"><small dir="auto">${esc(firstOf(x.name))}</small><b>${isTop(q, r.said[x.id].s) ? esc(q.top) : r.said[x.id].s}</b></div>` : "")).join("")}</div></div>`;
   }
   // The other answers of the hall that were refused: they count for the League only.
   const othersHtml = (r) => (r?.others.length ? `<details class="cup-others"><summary>Other answers in the hall · ${r.others.length}</summary><div>${r.others.map((x) => `<span class="${x.ok ? "is-ok" : ""}"><b dir="auto">${esc(x.text)}</b> × ${x.n} ${markBtn(x.text, !x.ok, x.ok ? "↩ Undo" : "✓ Correct")}</span>`).join("")}</div></details>` : "");
@@ -447,10 +452,10 @@ export function createCupAdmin({ api, mediaToken, linkOf, qrSvg }) {
     const head = (mid, right = "") => `<header class="cup-qhead"><b class="cup-tag pot-${pot}">${heatName(h)}</b><strong>${mid}</strong><div>${right}</div></header>`;
     if (on === "ready") {
       const seats = h.stage === "q" ? st.cup.direct_per_pot : st.cup.seats;
-      return `<div class="cup-live-q is-ready pot-${pot}"><small>${ko ? "KNOCKOUT" : h.stage === "p" ? "LAST CHANCE" : "QUALIFYING"}</small><h2>${heatName(h)}</h2><p>${plural(h.count, "question")} · ${h.seconds} s each · ${ko ? `1 point per correct answer. ${o.special ? `The last one is special: <b>${KINDS[o.special]}</b> ` : ""}Draw? Extra questions; from the 3rd, the fastest wins` : `most correct, then fastest: the best <b>${seats}</b> go to the knockout`}. <b>Everyone answers!</b></p>
+      return `<div class="cup-live-q is-ready pot-${pot}"><small>${ko ? "KNOCKOUT" : h.stage === "p" ? "LAST CHANCE" : "QUALIFYING"}</small><h2>${heatName(h)}</h2><p>${plural(h.count, "question")} · ${h.seconds} s each · ${ko ? `1 point per correct answer. ${o.special === "case" ? `<b>${KINDS.case}</b>: one patient, and the last decision counts double. ` : o.special ? `The last one is special: <b>${KINDS[o.special]}</b> ` : ""}Draw? Extra questions; from the 3rd, the fastest wins` : `most correct, then fastest: the best <b>${seats}</b> go to the knockout`}. <b>Everyone answers!</b></p>
         ${ko ? duels(o) : `<ul class="cup-cast">${o.players.slice(0, 32).map((p) => `<li class="pot-${p.pot}" dir="auto">${esc(shortName(p.name))}</li>`).join("")}${o.players.length > 32 ? `<li>+ ${o.players.length - 32} more</li>` : ""}</ul>`}</div><div class="cup-actions">${step("next", "▶ Question 1")}${cancel}</div>`;
     }
-    if (on === "soon") return `<div class="cup-live-q is-soon">${head("")}<h2>${q?.kind ? KINDS[q.kind] : num}</h2>${q?.kind ? `<p class="cup-rule">${RULES[q.kind]}</p>` : ""}${o.extra ? `<p class="cup-duo">${playing(o).map((m) => `<span dir="auto">${esc(shortName(m.a.name))}</span> vs <span dir="auto">${esc(shortName(m.b.name))}</span>`).join("<br>")}</p>` : ""}${o.extra >= 3 ? "<p>From now on, speed decides!</p>" : ""}<strong class="cup-count" data-count="${o.opens}">3</strong></div>`;
+    if (on === "soon") return `<div class="cup-live-q is-soon">${head("")}<h2>${q?.kind ? KINDS[q.kind] : q?.monitor && !o.i ? KINDS.case : q?.double ? "The last decision" : num}</h2>${q?.kind || (q?.monitor && !o.i) ? `<p class="cup-rule">${RULES[q.kind || "case"]}</p>` : q?.double ? `<p class="cup-rule"><b>Double points!</b></p>` : ""}${o.extra ? `<p class="cup-duo">${playing(o).map((m) => `<span dir="auto">${esc(shortName(m.a.name))}</span> vs <span dir="auto">${esc(shortName(m.b.name))}</span>`).join("<br>")}</p>` : ""}${o.extra >= 3 ? "<p>From now on, speed decides!</p>" : ""}<strong class="cup-count" data-count="${o.opens}">3</strong></div>`;
     // Full time: every match is a draw or over. Nobody hears yet who won.
     const go = () => (o.spare ? step("extra", `⚡ Go to extra question ${o.next_extra}`) : `<p class="cup-note">No spare question is left. Add one in the Questions tab, or:</p>${step("rank", "Decide by the qualifying rank", "is-main", `data-force="1"`)}`);
     if (on === "level") {
@@ -460,16 +465,16 @@ export function createCupAdmin({ api, mediaToken, linkOf, qrSvg }) {
         <p>${n ? `${lv.map((m) => `<b dir="auto">${esc(shortName(m.a.name))}</b> and <b dir="auto">${esc(shortName(m.b.name))}</b>`).join(", ")}: get ready for ${o.extra ? "another" : "an"} extra question. ${o.next_extra >= 3 ? "<br><b>Now speed counts: if both are right, the fastest wins!</b>" : "The first to lead wins."}` : `We have ${o.matches.length > 1 ? "the winners" : "a winner"}. Who is it?`.replace("the winners. Who is it?", "the winners. Who are they?")}</p></div><div class="cup-actions">${n ? go() : step("rank", "🏁 Show the winner") + step("review", "📖 Review the answers", "")}${cancel}</div>`;
     }
     if (on === "rank") return `<div class="cup-live-q is-ready pot-${pot}"><small>RESULT</small><h2>${heatName(h)}</h2></div><div class="cup-actions">${btn("result", "🎬 Show the result", "is-main is-big")}${cancel}</div>`;
-    const over = on === "over" || on === "rev", held = on === "held", shut = over || held, sum = o.answered || 0, sp = q.kind, pct = (i) => (sum ? Math.round((100 * o.counts[i]) / sum) : 0), rev = on === "rev";
+    const over = on === "over" || on === "rev", held = on === "held", shut = over || held, sum = o.answered || 0, sp = q.kind, pct = (i) => (sum ? Math.round((100 * o.counts[i]) / sum) : 0), rev = on === "rev", next = over && o.next, key = next ? next.key : rev ? o.key : null;
     const right = shut ? `<span class="cup-of"><b>${sum}</b>/${o.everyone} answered</span>` : `<span class="cup-of"><b id="cupAns">${o.answered}</b>/${o.everyone} answered</span><b class="cup-bigclock" data-secs="${o.ends}">${Math.max(0, Math.ceil((o.ends - now()) / 1000))}</b>`;
-    const opts = `<div class="cup-qopts ${q.options.some((x) => x.length > 60) ? "is-long" : ""}">${q.options.map((x, i) => `<div class="cup-qopt c${i} ${rev ? (i === o.key ? "is-key" : "is-not") : ""}">${over ? `<u style="--w:${pct(i)}%"></u>` : ""}<b>${LETTERS[i]}</b><span dir="auto">${esc(x)}</span>${over ? `<em>${pct(i)}%<small>${o.counts[i]}</small></em>` : ""}</div>`).join("")}</div>`;
-    const acts = held ? btn("told", sp ? "📣 Show the answer" : "📊 Show the percentages", "is-main is-big") : !over ? (on === "open" ? step("stop", "⏹ Close the answers now", "") : "")
+    const opts = `<div class="cup-qopts ${q.options.some((x) => x.length > 60) ? "is-long" : ""}">${q.options.map((x, i) => `<div class="cup-qopt c${i} ${key !== null ? (i === key ? "is-key" : "is-not") : ""}">${over ? `<u style="--w:${pct(i)}%"></u>` : ""}<b>${LETTERS[i]}</b><span dir="auto">${esc(x)}</span>${over ? `<em>${pct(i)}%<small>${o.counts[i]}</small></em>` : ""}</div>`).join("")}</div>`;
+    const acts = held ? btn("told", q.monitor ? "🫀 What happened to the patient?" : sp ? "📣 Show the answer" : "📊 Show the percentages", "is-main is-big") : !over ? (on === "open" ? step("stop", "⏹ Close the answers now", "") : "")
       : rev ? (o.i ? step("back", "◀", "") : "") + (o.i + 1 < o.asked ? step("next", "Next answer ▶") : step("rank", ko ? "🏁 Show the winner" : `🏆 Who qualified?`))
       : !last ? step("next", `▶ Question ${o.i + 2}`)
       : ko ? btn("level", "🏁 Full time ▶", "is-main is-big")
       : step("review", "📖 Review the answers") + step("rank", "🏆 Straight to the result", "");
-    return `<div class="cup-live-q ${ko && !rev ? "has-duel" : ""} ${shut ? "is-over" : ""} ${held ? "is-held" : ""}">${head(rev ? `Review · ${num}` : held ? "⏱ Time is over" : num, right)}${shut ? "" : `<div class="cup-time"><i id="cupHostBar"></i></div>`}
-      ${sp ? specialShow(o, over, rev) : `<div class="cup-qmain ${q.image ? "has-img" : ""}"><h2 dir="auto" class="${q.text.length > 150 ? "is-long" : ""}">${esc(q.text)}</h2>${q.image ? `<img src="${esc(q.image)}" alt="Question image">` : ""}</div>${opts}`}
+    return `<div class="cup-live-q ${q.monitor ? "is-case" : ""} ${ko && !rev ? "has-duel" : ""} ${shut ? "is-over" : ""} ${held ? "is-held" : ""}">${head(rev ? `Review · ${num}` : held ? "⏱ Time is over" : num, right)}${shut ? "" : `<div class="cup-time"><i id="cupHostBar"></i></div>`}
+      ${q.monitor ? monitorHtml(next ? next.monitor : q.monitor) : ""}${q.double && !shut ? `<p class="cup-x2">Double points</p>` : ""}${sp ? specialShow(o, over, rev) : `<div class="cup-qmain ${q.image ? "has-img" : ""}"><h2 dir="auto" class="${q.text.length > 150 ? "is-long" : ""}">${esc(q.text)}</h2>${q.image ? `<img src="${esc(q.image)}" alt="Question image">` : ""}</div>${opts}`}${next?.then ? `<p class="cup-then"><b>What happened?</b> <span dir="auto">${esc(next.then)}</span></p>` : ""}
       ${ko && !rev ? duels(o) : rev ? `<p class="cup-got">${sp ? (sum ? Math.round((100 * (o.reveal?.right || 0)) / sum) : 0) : pct(o.key)}% of the hall got it right</p>` : ""}${sp && over && !rev ? othersHtml(o.reveal) : ""}</div>${acts ? `<div class="cup-actions">${acts}${shut ? cancel : ""}</div>` : ""}`;
   }
   // The newest names, those who entered first; the rest are counted, so the screen always fits.
@@ -521,17 +526,17 @@ export function createCupAdmin({ api, mediaToken, linkOf, qrSvg }) {
   /* ---------- questions, settings, players ---------- */
   const setLabel = (s, p) => STAGES[s] + (p ? " · " + POTS[p] : s === "q" || s === "p" ? "" : " · all years");
   function questionsHtml() {
-    const c = st.cup, { stage, pot } = st.set, sp = c.settings[stage].x ? SPECIAL[stage] : "", each = c.settings[stage].n - (sp ? 1 : 0), many = c.units[stage] || 1, need = each * many;
+    const c = st.cup, { stage, pot } = st.set, sp = c.settings[stage].x ? SPECIAL[stage] : "", story = sp === "case", each = story ? 0 : c.settings[stage].n - (sp ? 1 : 0), many = c.units[stage] || 1, need = each * many;
     const list = (st.bank || []).filter((q) => q.stage === stage && q.pot === pot && Array.isArray(q.options)), specials = (st.bank || []).filter((q) => q.stage === stage && !Array.isArray(q.options));
     const have = (s, p) => c.bank[s]?.[p] || 0;
-    const tab = (s) => { const ok = s === "q" ? [1, 2, 3, 4, 5, 6, 7].every((p) => have(s, p) >= c.settings[s].n) : have(s, 0) >= (c.settings[s].n - (c.settings[s].x ? 1 : 0)) * (c.units[s] || 1) && (!c.settings[s].x || have(s, "x") >= c.units[s]); return `<button type="button" data-setstage="${s}" aria-pressed="${s === stage}">${STAGES[s]}${ok ? " ✓" : ""}</button>`; };
+    const tab = (s) => { const ok = s === "q" ? [1, 2, 3, 4, 5, 6, 7].every((p) => have(s, p) >= c.settings[s].n) : c.settings[s].x && SPECIAL[s] === "case" ? have(s, "x") >= 3 : have(s, 0) >= (c.settings[s].n - (c.settings[s].x ? 1 : 0)) * (c.units[s] || 1) && (!c.settings[s].x || have(s, "x") >= c.units[s]); return `<button type="button" data-setstage="${s}" aria-pressed="${s === stage}">${STAGES[s]}${ok ? " ✓" : ""}</button>`; };
     const pots = stage === "p" ? [0] : stage === "q" ? [1, 2, 3, 4, 5, 6, 7] : [0, 1, 2, 3, 4, 5, 6, 7];
     const e = st.edit;
     return `<div class="cup-form"><div class="cup-seg">${Object.keys(STAGES).map(tab).join("")}</div>
       ${pots.length > 1 ? `<div class="cup-seg is-small">${pots.map((p) => `<button type="button" data-setpot="${p}" aria-pressed="${p === pot}">${p ? POTS[p] : "All years"} <small>${have(stage, p)}</small></button>`).join("")}</div>` : ""}
-      ${stage !== "q" && stage !== "p" ? `<p class="cup-note">The whole hall sees every question, so each match has its own: ${many > 1 ? `${many} ${stage === "r32" ? "years" : "matches"} × ${each}` : each}. Extra ones at the end are kept for draws. ${["r32", "r16"].includes(stage) ? "A year with its own full set uses that first." : ""}</p>` : ""}
-      <p class="cup-need ${list.length >= need ? "is-ok" : ""}">${setLabel(stage, pot)}: <b>${list.length}</b> of ${need} questions${list.length > need ? (isKo(stage) ? ` · ${list.length - need} spare for draws` : `. The first ${need} are used.`) : ""}</p>
-      ${SPECIAL[stage] && !pot ? specialBank(SPECIAL[stage], specials, many, !!sp) : ""}
+      ${stage !== "q" && stage !== "p" && !story ? `<p class="cup-note">The whole hall sees every question, so each match has its own: ${many > 1 ? `${many} ${stage === "r32" ? "years" : "matches"} × ${each}` : each}. Extra ones at the end are kept for draws. ${["r32", "r16"].includes(stage) ? "A year with its own full set uses that first." : ""}</p>` : ""}
+      ${story ? "" : `<p class="cup-need ${list.length >= need ? "is-ok" : ""}">${setLabel(stage, pot)}: <b>${list.length}</b> of ${need} questions${list.length > need ? (isKo(stage) ? ` · ${list.length - need} spare for draws` : `. The first ${need} are used.`) : ""}</p>`}
+      ${SPECIAL[stage] && !pot ? specialBank(SPECIAL[stage], specials, story ? 3 : many, !!sp) : ""}${story ? `<p class="cup-need ${list.length ? "is-ok" : ""}"><b>${list.length}</b> ordinary questions kept for a draw</p>` : ""}
       ${st.paste !== null ? `<div class="cup-editor"><label>Paste questions<textarea id="cupPaste" rows="12" placeholder="1. First-line drug for stable narrow-complex SVT after vagal manoeuvres?&#10;A) Adenosine&#10;B) Digoxin&#10;C) Lidocaine&#10;D) Atropine&#10;Answer: A">${esc(st.paste)}</textarea></label><p id="cupPasteInfo" class="cup-note"></p><div class="cup-actions">${btn("paste-save", "Save all", "is-main")}${btn("cancel", "Cancel")}</div></div>`
       : e?.kind ? specialEditor(e) : e ? `<div class="cup-editor"><label>Question<textarea id="cupQ" rows="3" maxlength="1200" dir="auto">${esc(e.question)}</textarea></label>
         ${e.options.map((o, i) => `<div class="cup-opt"><input type="radio" name="cupKey" value="${i}" ${e.correct === i ? "checked" : ""} aria-label="Choice ${LETTERS[i]} is correct"><b>${LETTERS[i]}</b><input type="text" data-opt="${i}" maxlength="300" dir="auto" value="${esc(o)}" aria-label="Choice ${LETTERS[i]}"></div>`).join("")}
@@ -543,14 +548,16 @@ export function createCupAdmin({ api, mediaToken, linkOf, qrSvg }) {
   }
   // The special questions of this round: one for each match, in this order.
   function specialBank(kind, list, many, on) {
-    const line = (x) => (kind === "who" ? `✓ ${x.answers.join(" · ")}` : kind === "order" ? x.steps.map((s, i) => `${i + 1}. ${s}`).join("  ") : `✓ ${amount(x, x.n)} · from ${x.lo} to ${x.hi}`);
-    return `<section class="cup-spbank"><h3>${KINDS[kind]} <small>the last obligatory question of every match</small></h3><p class="cup-need ${on && list.length >= many ? "is-ok" : ""}">${on ? `<b>${list.length}</b> of ${many}. Match 1 takes the first, match 2 the second…` : "Switched off in Settings."}</p>
-      <ol class="cup-qlist">${list.map((q) => `<li><div><p dir="auto">${esc(kind === "who" ? q.options.answers[0] : q.question)}</p><small>${kind === "who" ? q.options.clues.map((c, i) => `<span>${i + 1}. ${esc(c)}</span>`).join(" ") : ""}<span class="is-key">${esc(line(q.options))}</span></small></div>${btn("q-edit", "✎", "is-small", `data-id="${q.id}" aria-label="Edit"`)}${btn("q-del", "🗑", "is-small", `data-id="${q.id}" aria-label="Delete"`)}</li>`).join("")}</ol>${st.edit || st.paste !== null ? "" : btn("sp-new", `+ Add ${KINDS[kind]}`, "", `data-kind="${kind}"`)}</section>`;
+    const line = (x) => (kind === "who" ? `✓ ${x.answers.join(" · ")}` : kind === "order" ? x.steps.map((s, i) => `${i + 1}. ${s}`).join("  ") : kind === "case" ? `🖥 ${monText(x.m)}` : `✓ ${amount(x, x.n)} · from ${amount(x, x.lo)} to ${amount(x, x.hi)}`);
+    return `<section class="cup-spbank"><h3>${KINDS[kind]} <small>${kind === "case" ? "one patient: the questions of the final, in this order" : "the last obligatory question of every match"}</small></h3><p class="cup-need ${on && list.length >= many ? "is-ok" : ""}">${on ? `<b>${list.length}</b> ${kind === "case" ? "decisions. The last one counts double." : `of ${many}. Match 1 takes the first, match 2 the second…`}` : "Switched off in Settings."}</p>
+      <ol class="cup-qlist">${list.map((q) => `<li><div><p dir="auto">${esc(kind === "who" ? q.options.answers[0] : q.question)}</p><small>${kind === "who" ? q.options.clues.map((c, i) => `<span>${i + 1}. ${esc(c)}</span>`).join(" ") : kind === "case" ? q.options.choices.map((c, i) => `<span class="${i === q.correct ? "is-key" : ""}">${LETTERS[i]}. ${esc(c)}</span>`).join(" ") : ""}<span ${kind === "case" ? "" : `class="is-key"`}>${esc(line(q.options))}</span>${q.options.then ? `<span>→ ${esc(q.options.then)}</span>` : ""}</small></div>${btn("q-edit", "✎", "is-small", `data-id="${q.id}" aria-label="Edit"`)}${btn("q-del", "🗑", "is-small", `data-id="${q.id}" aria-label="Delete"`)}</li>`).join("")}</ol>${st.edit || st.paste !== null ? "" : btn("sp-new", kind === "case" ? "+ Add a decision" : `+ Add ${KINDS[kind]}`, "", `data-kind="${kind}"`)}</section>`;
   }
+  const monText = (m) => (m ? [m.rh, m.hr || "-", m.bp || "-", m.sp || "-"].join(" | ") : "");
+  const line1 = (e, k, label, max) => `<label>${label}<input type="text" data-sp="${k}" maxlength="${max}" dir="auto" value="${esc(e[k])}"></label>`;
   function specialEditor(e) {
     const area = (k, label, rows) => `<label>${label}<textarea data-sp="${k}" rows="${rows}" dir="auto">${esc(e[k].join("\n"))}</textarea></label>`, num = (k, label) => `<label>${label}<input type="number" data-sp="${k}" value="${esc(e[k])}"></label>`;
     return `<div class="cup-editor"><h3>${KINDS[e.kind]}</h3>${e.kind === "who" ? area("clues", "Clues, one on each line, from hard to easy", 4) + area("answers", "Accepted answers, one on each line. The first one is shown as the right answer. Capital letters, spaces, dots and small spelling mistakes do not matter.", 6)
-      : `<label>Question<textarea data-sp="question" rows="2" maxlength="600" dir="auto">${esc(e.question)}</textarea></label>${e.kind === "order" ? area("steps", "Steps in the RIGHT order, one on each line. The phones show them mixed.", 5) : `<div class="cup-nums">${num("number", "Right number")}${num("lo", "Lowest")}${num("hi", "Highest")}${num("step", "Steps of")}<label>Unit<input type="text" data-sp="unit" maxlength="20" value="${esc(e.unit)}"></label></div>`}`}
+      : `<label>Question<textarea data-sp="question" rows="2" maxlength="600" dir="auto">${esc(e.question)}</textarea></label>${e.kind === "order" ? area("steps", "Steps in the RIGHT order, one on each line. The phones show them mixed.", 5) : e.kind === "case" ? area("choices", "Choices, one on each line. Put ✓ (or *) at the end of the right one.", 4) + line1(e, "monitor", `Monitor: rhythm | heart rate | blood pressure | oxygen <small>rhythm: ${Object.keys(RHYTHMS).join(", ")}</small>`, 80) + line1(e, "then", "What happened next (shown after the answer)", 300) + line1(e, "after", "Monitor after the answer <small>optional, written the same way</small>", 80) : `<div class="cup-nums">${num("number", "Right number")}${num("lo", "Lowest")}${num("hi", "Highest")}${num("step", "Steps of")}<label>Unit<input type="text" data-sp="unit" maxlength="20" value="${esc(e.unit)}"></label>${line1(e, "top", "Name of the highest <small>optional, e.g. Forever</small>", 20)}</div>`}`}
       <div class="cup-actions">${btn("q-save", "Save", "is-main")}${btn("cancel", "Cancel")}</div></div>`;
   }
   function settingsHtml() {
@@ -558,7 +565,7 @@ export function createCupAdmin({ api, mediaToken, linkOf, qrSvg }) {
     return `<div class="cup-form"><h3>Bracket</h3><div class="cup-seg">${[8, 16, 32].map((n) => `<button type="button" data-size="${n}" aria-pressed="${s.size === n}">${n} players</button>`).join("")}</div>
       <p class="cup-note">Best ${k} of each of the 7 years (${7 * k}) + ${k} from the Play-off = ${s.size}. A year with ${k} players or fewer goes straight through without qualifying, and its empty seats go to the Play-off.</p>
       <h3>Questions, time and level</h3><p class="cup-note">The level sets the League points for each correct answer: easy 1, intermediate 2, hard 3, expert 5.</p><table class="cup-table"><thead><tr><th>Stage</th><th>Questions</th><th>Seconds each</th><th>Level</th></tr></thead><tbody>${Object.keys(STAGES).map((x) => `<tr><th>${STAGES[x]}</th><td><input type="number" min="1" max="40" data-cfg="${x}.n" value="${s[x].n}" aria-label="${STAGES[x]} questions"></td><td><input type="number" min="5" max="300" data-cfg="${x}.s" value="${s[x].s}" aria-label="${STAGES[x]} seconds"></td><td><select data-cfg="${x}.l" aria-label="${STAGES[x]} level">${Object.entries(LEVELS).map(([v, n]) => `<option value="${v}" ${Number(v) === s[x].l ? "selected" : ""}>${n} · ${v}</option>`).join("")}</select></td></tr>`).join("")}</tbody></table>
-      <h3>Special last question</h3><p class="cup-note">It is the last of the questions above, one for every match.</p><div class="cup-seg">${Object.entries(SPECIAL).map(([x, k]) => `<button type="button" data-special="${x}" aria-pressed="${!!s[x].x}">${s[x].x ? "✓ " : ""}${STAGES[x]}: ${KINDS[k]}</button>`).join("")}</div>
+      <h3>Special questions</h3><p class="cup-note">In the rounds of 16, 8 and 4 it is the last of the questions above, one for every match. The final follows one patient, with one question for each decision of the story.</p><div class="cup-seg">${Object.entries(SPECIAL).map(([x, k]) => `<button type="button" data-special="${x}" aria-pressed="${!!s[x].x}">${s[x].x ? "✓ " : ""}${STAGES[x]}: ${KINDS[k]}</button>`).join("")}</div>
       <p class="cup-note">⏱ With these numbers the whole Cup takes about <b id="cupTime">${lasts(s)}</b>.</p><div class="cup-actions">${btn("save-settings", "Save settings", "is-main")}</div>
       <p class="cup-note">A phone failed during a match? On the bracket, click the finished match to change its winner.</p>
       <h3>Start over</h3><p class="cup-note">Deletes the draw, all results and who has entered. Players, their codes and questions stay.</p><div class="cup-actions">${btn("reset", "Reset the Cup", "is-danger")}</div></div>`;
@@ -594,7 +601,7 @@ export function createCupAdmin({ api, mediaToken, linkOf, qrSvg }) {
       <i class="cup-band" aria-hidden="true"></i><div class="cup-body is-${st.tab}">${st.err ? `<p class="cup-err" role="alert">${esc(st.err)}</p>` : ""}${!st.cup ? (st.err ? "" : "<p>Loading…</p>") : st.tab === "stage" ? stageHtml() : st.tab === "questions" ? questionsHtml() : st.tab === "settings" ? settingsHtml() : st.tab === "league" ? leagueTab() : playersHtml()}</div><div class="cup-show" hidden></div>`;
     const now1 = st.tab === "stage" ? drawnShow() : "";
     if (wasTab === st.tab && st.painted === now1) dlg.querySelector(".cup-body").scrollTop = top;
-    st.painted = now1; tick(); fit();
+    st.painted = now1; tick(); fit(); runMonitors();
   }
   // A page of the big screen never scrolls: when it is taller than the screen, everything on it gets smaller.
   function fit() {
@@ -796,10 +803,10 @@ export function createCupAdmin({ api, mediaToken, linkOf, qrSvg }) {
     return j.url;
   }
   const readEdit = () => { const e = st.edit; if (!e) return;
-    if (e.kind) { for (const n of dlg.querySelectorAll("[data-sp]")) { const k = n.dataset.sp; e[k] = Array.isArray(e[k]) ? n.value.split("\n").map((x) => x.trim()).filter(Boolean) : k === "question" || k === "unit" ? n.value : n.value === "" ? "" : Number(n.value); } return; }
+    if (e.kind) { for (const n of dlg.querySelectorAll("[data-sp]")) { const k = n.dataset.sp; e[k] = Array.isArray(e[k]) ? n.value.split("\n").map((x) => x.trim()).filter(Boolean) : ["question", "unit", "top", "monitor", "after", "then"].includes(k) ? n.value : n.value === "" ? "" : Number(n.value); } return; }
     e.question = dlg.querySelector("#cupQ").value; e.options = [...dlg.querySelectorAll("[data-opt]")].map((i) => i.value); const k = dlg.querySelector("[name=cupKey]:checked"); e.correct = k ? Number(k.value) : null; };
   const pasted = () => parseQuestions(dlg.querySelector("#cupPaste")?.value || "");
-  const badOf = (list) => list.findIndex((q) => q.kind ? (q.kind === "who" ? q.clues.length < 2 || !q.answers.length : q.kind === "order" ? q.steps.length < 3 : [q.number, q.lo, q.hi].some((x) => x === "" || !Number.isFinite(x))) : !q.question || q.options.length < 2 || q.correct === null || q.correct >= q.options.length);
+  const badOf = (list) => list.findIndex((q) => q.kind ? (q.kind === "who" ? q.clues.length < 2 || !q.answers.length : q.kind === "order" ? q.steps.length < 3 : q.kind === "case" ? q.choices.filter((x) => x.endsWith("✓")).length !== 1 || !q.monitor : [q.number, q.lo, q.hi].some((x) => x === "" || !Number.isFinite(x))) : !q.question || q.options.length < 2 || q.correct === null || q.correct >= q.options.length);
 
   async function act(name, b) {
     const c = st.cup;
@@ -849,8 +856,8 @@ export function createCupAdmin({ api, mediaToken, linkOf, qrSvg }) {
     if (name === "save-settings") { if (await send({ action: "cup_settings", settings: st.form || c.settings })) { st.form = null; paint(); await showNotice("Settings saved.", { title: "Saved", icon: "✓" }); } return; }
     if (name === "reset") { const w = await askText("The draw, all results and the entries are deleted for good. Players, their codes and the questions stay.\n\nType RESET to confirm.", { title: "Reset the Cup?", icon: "↺", ok: "Reset", danger: true, max: 10 }); if (w !== null && await send({ action: "cup_reset", confirm: w })) { st.tab = "stage"; paint(); } return; }
     if (name === "q-new") { st.edit = { question: "", options: ["", "", "", "", ""], correct: null, image_url: "" }; return paint(); }
-    if (name === "q-edit") { const q = st.bank.find((x) => x.id === b.dataset.id), x = q.options; st.edit = !Array.isArray(x) ? { id: q.id, kind: x.k, question: q.question, clues: x.clues || [], answers: x.answers || [], steps: x.steps || [], number: x.n, lo: x.lo, hi: x.hi, step: x.step, unit: x.unit || "" } : { ...q, options: [...q.options, "", "", "", "", ""].slice(0, Math.max(5, q.options.length)) }; st.paste = null; paint(); dlg.querySelector(".cup-editor").scrollIntoView({ block: "center" }); return; }
-    if (name === "sp-new") { st.edit = { kind: b.dataset.kind, question: "", clues: [], answers: [], steps: [], number: "", lo: 0, hi: 100, step: 1, unit: "" }; st.paste = null; paint(); dlg.querySelector(".cup-editor").scrollIntoView({ block: "center" }); return; }
+    if (name === "q-edit") { const q = st.bank.find((x) => x.id === b.dataset.id), x = q.options; st.edit = !Array.isArray(x) ? { id: q.id, kind: x.k, question: q.question, clues: x.clues || [], answers: x.answers || [], steps: x.steps || [], number: x.n, lo: x.lo, hi: x.hi, step: x.step, unit: x.unit || "", top: x.top || "", choices: (x.choices || []).map((v, i) => (i === q.correct ? v + " ✓" : v)), monitor: monText(x.m), after: monText(x.am), then: x.then || "" } : { ...q, options: [...q.options, "", "", "", "", ""].slice(0, Math.max(5, q.options.length)) }; st.paste = null; paint(); dlg.querySelector(".cup-editor").scrollIntoView({ block: "center" }); return; }
+    if (name === "sp-new") { st.edit = { kind: b.dataset.kind, question: "", clues: [], answers: [], steps: [], number: "", lo: 0, hi: 100, step: 1, unit: "", top: "", choices: [], monitor: "", after: "", then: "" }; st.paste = null; paint(); dlg.querySelector(".cup-editor").scrollIntoView({ block: "center" }); return; }
     if (name === "q-del") { if (await askConfirm("This question is deleted for good.", { title: "Delete the question?", icon: "🗑", ok: "Delete", danger: true }) && await send({ action: "cup_delete_question", id: b.dataset.id })) await loadBank(); return; }
     if (name === "noimg") { readEdit(); st.edit.image_url = ""; return paint(); }
     if (name === "cancel") { st.edit = null; st.paste = null; st.err = ""; return paint(); }

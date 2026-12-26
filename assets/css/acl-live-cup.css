@@ -232,3 +232,13 @@
 @media(prefers-reduced-motion:reduce){.cup-spsteps.is-key li,.cup-spclues li.is-on[data-clue]{animation:none}}
 .cup-sp .cup-only{margin:0;color:var(--gold);font-size:clamp(1rem,1.5vw,1.7rem);font-weight:800;text-align:center}
 .cup-spclues b.is-pts{display:flex;align-items:baseline;justify-content:center;gap:5px;width:clamp(84px,8.4vw,150px);aspect-ratio:auto;padding:6px 4px}.cup-spclues .is-pts small{font-size:.55em}#cupWorth{float:right;color:#c00022;font-weight:850}
+/* ---- the final: save the patient ---- */
+.cup-mon{display:grid;grid-template-columns:1fr auto auto auto;align-items:stretch;gap:0 clamp(12px,1.8vw,34px);padding:6px clamp(12px,1.6vw,30px) 6px 6px;border:2px solid #1f3b30;border-radius:12px;background:#04100b;color:#fff;font-variant-numeric:tabular-nums}.cup-mon canvas{width:100%;height:clamp(76px,13vh,170px);min-width:0}
+.cup-mon>div{display:grid;align-content:center;justify-items:end;gap:4px;min-width:clamp(62px,6.4vw,130px)}.cup-mon small{font-size:clamp(.72rem,1vw,1.1rem);font-weight:800}.cup-mon b{font:400 clamp(1.5rem,3.3vw,4rem)/1 var(--head);white-space:nowrap}.is-hr{color:#00e676}.is-bp{color:#ff6b7a}.is-sp{color:#4dd9ff}
+.cup-mon.is-alarm{border-color:#ff3b52;animation:cup-alarm 1s infinite}@keyframes cup-alarm{50%{border-color:#5a1420;box-shadow:0 0 34px rgba(255,59,82,.4)}}
+.cup-x2{justify-self:center;align-self:center;width:max-content;margin:0 auto;padding:5px 16px;border-radius:7px;background:var(--gold);color:#14060a;font-weight:850}
+.cup-then{margin:0;padding:10px 18px;border-radius:10px;background:#0b5a34;color:#fff;font-size:clamp(1.05rem,1.7vw,2rem);font-weight:750;line-height:1.3;animation:cup-in .5s}.cup-then b{color:var(--gold)}
+.is-case .cup-qmain h2{font-size:clamp(1.25rem,2.15vw,2.6rem)}.is-case .cup-qopt{min-height:clamp(42px,6.4vh,78px)}.is-case .cup-qopt.is-not{opacity:.5}.is-case.is-over .cup-qmain h2{font-size:clamp(1.05rem,1.6vw,1.9rem)}
+.cup-card .cup-mon{gap:0 12px;margin:10px 0;padding:4px 10px 4px 4px}.cup-card .cup-mon canvas{height:64px}.cup-card .cup-mon>div{min-width:0}.cup-card .cup-mon b{font-size:1.3rem}.cup-card .cup-mon small{font-size:.66rem}.cup-card .cup-x2{margin:8px 0}
+@media(prefers-reduced-motion:reduce){.cup-mon.is-alarm,.cup-then{animation:none}}
+.is-case .cup-qopt.is-key{background:#0b7a3e;box-shadow:0 0 0 3px #00d468}.is-case .cup-qopt.is-key u{background:rgba(255,255,255,.16)}
