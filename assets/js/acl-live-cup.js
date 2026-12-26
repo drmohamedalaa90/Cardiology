@@ -371,8 +371,7 @@ export function createCupAdmin({ api, mediaToken, linkOf, qrSvg }) {
     const go = () => (o.spare ? step("extra", `⚡ Go to extra question ${o.next_extra}`) : `<p class="cup-note">No spare question is left. Add one in the Questions tab, or:</p>${step("rank", "Decide by the qualifying rank", "is-main", `data-force="1"`)}`);
     if (on === "level") {
       const list = playing(o), lv = list.filter((m) => !m.winner), n = lv.length;
-      const title = !n ? (list.length > 1 ? "Both games are over!" : "Game over!") : n === list.length ? (o.extra ? "Still a draw!" : n > 1 ? "Two draws!" : "It’s a draw!") : "Full time!";
-      return `<div class="cup-live-q is-ready is-level pot-${pot}"><small>${heatName(h)}</small><h2>${title}</h2>
+      return `<div class="cup-live-q is-ready is-level pot-${pot}"><small>${heatName(h)}</small><h2>Full time!</h2>
         <div class="cup-duels n${list.length}">${list.map((m) => `<article class="cup-duel ${m.winner ? "is-end" : "is-tie"}">${sideHtml(m, m.a, true)}<div class="cup-duel-score"><b>${m.winner ? "GAME<br>OVER" : "DRAW"}</b></div>${sideHtml(m, m.b, false)}</article>`).join("")}</div>
         <p>${n ? `${lv.map((m) => `<b dir="auto">${esc(shortName(m.a.name))}</b> and <b dir="auto">${esc(shortName(m.b.name))}</b>`).join(", ")}: get ready for ${o.extra ? "another" : "an"} extra question. ${o.next_extra >= 3 ? "<br><b>Now speed counts: if both are right, the fastest wins!</b>" : "The first to lead wins."}` : `We have ${o.matches.length > 1 ? "the winners" : "a winner"}. Who is it?`.replace("the winners. Who is it?", "the winners. Who are they?")}</p></div><div class="cup-actions">${n ? go() : step("rank", "🏁 Show the winner") + step("review", "📖 Review the answers", "")}${cancel}</div>`;
     }
@@ -400,7 +399,7 @@ export function createCupAdmin({ api, mediaToken, linkOf, qrSvg }) {
   // The Cup's own link and QR, separate from the lectures and CardioCoin.
   const shareHtml = (c) => (c.join_code ? `<div class="cup-share"><div class="cup-qr">${qrSvg(linkOf(c.join_code))}</div><div><small>CUP CODE</small><strong>${esc(c.join_code)}</strong><span>${esc(linkOf(c.join_code).replace(/^https?:\/\//, ""))}</span><div class="cup-sharebtns">${btn("copy", "🔗 Copy link", "is-small")}${btn("qr", "⬇ QR image", "is-small")}</div></div></div>` : "");
   function stageHtml() {
-    const c = st.cup, big = (title, sub = "") => `<div class="cup-title"><h2>${title}</h2>${sub ? `<p>${sub}</p>` : ""}</div>`;
+    const c = st.cup, big = (title, sub = "") => `<div class="cup-title"><h2>Full time!</h2>${sub ? `<p>${sub}</p>` : ""}</div>`;
     if (c.on) return showHtml(c.on);
     // The Year Cup has its own page, so no page needs scrolling.
     if (st.years) return `${big("🎓 Year Cup", "Average of the best 5 in qualifying + 10 per knockout win")}<section class="cup-yearbox">${yearTable(c.years)}</section><div class="cup-actions">${btn("years", "◀ Back", "is-main is-big")}</div>`;
