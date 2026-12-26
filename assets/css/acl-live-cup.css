@@ -208,3 +208,4 @@
 .is-level .cup-duel-score b{font-size:clamp(1.6rem,3.2vw,4rem);line-height:1.05}.is-level .is-end .cup-duel-score b{color:#0a0a12}
 .is-level [data-sent]{display:none}.is-level .cup-duel-side{min-height:20vh}.is-level .cup-duels.n1 .cup-duel-side span{font-size:clamp(1.5rem,3.4vw,4rem)}
 .cup-score{position:relative;z-index:2}
+.cup-through{margin:8px 0 0;padding:7px;border-radius:8px;background:rgba(255,255,255,.1);font-weight:800;font-size:.8rem;text-align:center}

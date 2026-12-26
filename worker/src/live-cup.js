@@ -158,19 +158,27 @@ function derive(d) {
   };
   d.open = d.heats.find((h) => !h.closed_at) || null;
   d.unit = (stage, unit) => d.matches.filter((m) => m.stage === stage && m.p2 && unitOf(stage, m.slot) === unit);
-  const k = d.settings.size / 8;
+  const k = d.settings.size / 8, ph = d.heat("p");
+  // Everybody answers every year's qualifying, so a year without its own round is compared by all of them together.
+  const played = d.heats.filter((h) => h.stage === "q" && h.closed_at), asked = played.reduce((n, h) => n + h.count, 0), all = new Map();
+  for (const h of played) for (const a of d.attemptsOf(h)) { const x = all.get(a.player_id) || { score: 0, ms: 0 }; x.score += a.score; x.ms += a.ms; all.set(a.player_id, x); }
+  const overall = (p) => { const x = all.get(p.id) || { score: 0, ms: 0 }, n = asked ? d.settings.q.n / asked : 0; return { id: p.id, name: p.name, pot: p.pot, score: x.score * n, ms: Math.round(x.ms * n), percent: asked ? (100 * x.score) / asked : 0 }; };
+  // Once the play-off or the bracket exists, a latecomer cannot take a place any more.
+  const inBracket = new Set(d.matches.flatMap((m) => [m.p1, m.p2]));
+  const inTime = (p) => (ph ? ms(p.entered_at) <= ms(ph.started_at) : !d.matches.length || inBracket.has(p.id));
   d.pots = [1, 2, 3, 4, 5, 6, 7].map((pot) => {
     const members = field.filter((p) => p.pot === pot), h = d.heat("q", pot);
-    const rank = h?.closed_at ? d.ranking(h, members) : [];
-    return { pot, members, heat: h, rank, direct: rank.slice(0, k) };
+    // A year with no more players than direct places does not play qualifying: all of them go through.
+    const own = members.filter(inTime), through = !!d.cup.drawn_at && members.length > 0 && !h && own.length <= k;
+    const rank = h?.closed_at ? d.ranking(h, members) : through ? own.map(overall).sort(better) : [];
+    return { pot, members, heat: h, through, rank, direct: rank.slice(0, k) };
   });
   d.used = d.pots.filter((p) => p.members.length);
-  d.qualified = d.used.length > 0 && d.used.every((p) => p.heat?.closed_at);
+  d.qualified = d.used.length > 0 && d.used.every((p) => p.through || p.heat?.closed_at);
   d.direct = d.pots.flatMap((p) => p.direct);
   const directIds = new Set(d.direct.map((p) => p.id));
   d.seats = Math.max(0, d.settings.size - d.direct.length);
   d.playoffPlayers = d.qualified ? d.here.filter((p) => !directIds.has(p.id)) : [];
-  const ph = d.heat("p");
   d.playoffRank = ph?.closed_at ? d.ranking(ph, d.playoffPlayers) : [];
   d.playoffIn = d.playoffRank.slice(0, d.seats);
   d.round = ROUNDS.filter((r) => d.matches.some((m) => m.stage === r)).pop() || null;
@@ -196,7 +204,7 @@ function seeds(d) {
 function yearCup(d) {
   return d.used.map((p) => {
     const best = p.rank.slice(0, BEST), n = p.heat?.count || 1;
-    const average = best.length ? Math.round(best.reduce((s, r) => s + (100 * r.score) / n, 0) / best.length) : 0;
+    const average = best.length ? Math.round(best.reduce((s, r) => s + (p.through ? r.percent : (100 * r.score) / n), 0) / best.length) : 0;
     const wins = d.matches.filter((m) => m.winner && m.p2 && d.byId.get(m.winner)?.pot === p.pot).length;
     return { pot: p.pot, players: p.members.length, average, wins, points: average + wins * WIN_POINTS };
   }).sort((a, b) => b.points - a.points || b.average - a.average || a.pot - b.pot);
@@ -351,8 +359,7 @@ export async function cupGuest({ sql, origin, reply, body, event, guest, method 
       await new Promise((r) => setTimeout(r, 700));
       return fail("wrong_code", "First name, year and code do not match. Check them, or ask the organisers.", 404);
     }
-    // Latecomers may still join the play-off and the League, but a year that never played cannot start after the play-off.
-    if (!player.entered_at && !d.pots[pot - 1].heat && (d.heat("p") || d.matches.length)) return fail("too_late", `${POTS[pot]} did not play the qualifying.`);
+    // Latecomers may still join the play-off and the League: derive() gives them no direct place then.
     const other = mine();
     if (other && other.id !== player.id && other.entered_at) return fail("phone_busy", "This phone already plays for another competitor.");
     await sql.begin(async (tx) => {
@@ -381,17 +388,17 @@ export async function cupGuest({ sql, origin, reply, body, event, guest, method 
 
   if (method === "POST") d = await load(sql, event.id);
   const player = mine(), out = common(d);
-  out.pots = d.pots.map((p) => ({ pot: p.pot, players: p.members.length, closed: !!p.heat?.closed_at }));
+  out.pots = d.pots.map((p) => ({ pot: p.pot, players: p.members.length, through: p.through, closed: !!p.heat?.closed_at }));
   out.me = null; out.play = null; out.review = null;
   if (player) {
-    const pot = d.pots[player.pot - 1], place = pot.rank.findIndex((r) => r.id === player.id) + 1;
+    const pot = d.pots[player.pot - 1], place = pot.through ? 0 : pot.rank.findIndex((r) => r.id === player.id) + 1;
     const playoffPlace = d.playoffRank.findIndex((r) => r.id === player.id) + 1;
     out.me = {
       id: player.id, name: player.name, pot: player.pot, code: player.code, entered: !!player.entered_at, place: place || null, played: place > 0,
-      direct: pot.direct.some((r) => r.id === player.id), playoff: d.playoffPlayers.some((p) => p.id === player.id) && d.seats > 0,
+      direct: pot.direct.some((r) => r.id === player.id), through: pot.through, playoff: d.playoffPlayers.some((p) => p.id === player.id) && d.seats > 0,
       playoff_place: playoffPlace || null, playoff_in: d.playoffIn.some((r) => r.id === player.id)
     };
-    out.pot_rank = pot.rank.slice(0, 10).map(({ id, name, score, ms: t }) => ({ id, name, score, ms: t }));
+    out.pot_rank = (pot.through ? [] : pot.rank).slice(0, 10).map(({ id, name, score, ms: t }) => ({ id, name, score, ms: t }));
     out.pot_count = pot.heat?.count || 0;
     const h = player.entered_at && d.open;
     if (h) out.play = { ...(await playView(sql, d, h)), mine: Object.fromEntries((await readAnswers(sql, h, player)).map((x) => [x.q, x.s])) };
@@ -438,8 +445,8 @@ function adminView(d, bank, on) {
   const k = d.settings.size / 8, directIds = new Set(d.direct.map((p) => p.id)), inIds = new Set(d.playoffIn.map((p) => p.id));
   return {
     ...common(d), bank, on, registration_open: d.cup.reg_open, join_code: d.cup.join_code,
-    pots: d.pots.map((p) => ({ pot: p.pot, players: p.members.length, names: p.members.map((m) => m.name), arrived: p.members.filter((m) => m.entered_at).length, here: p.members.map((m) => !!m.entered_at), heat: heatView(p.heat),
-      rank: p.rank.map((r) => ({ ...r, direct: directIds.has(r.id) })) })),
+    pots: d.pots.map((p) => ({ pot: p.pot, players: p.members.length, names: p.members.map((m) => m.name), arrived: p.members.filter((m) => m.entered_at).length, here: p.members.map((m) => !!m.entered_at), heat: heatView(p.heat), through: p.through,
+      rank: (p.through ? [] : p.rank).map((r) => ({ ...r, direct: directIds.has(r.id) })) })),
     players: d.active.map((p) => ({ id: p.id, name: p.name, pot: p.pot, code: p.code, registered_at: ms(p.registered_at), entered_at: ms(p.entered_at) })),
     qualified: d.qualified,
     playoff: { heat: heatView(d.heat("p")), players: d.playoffPlayers.length, rank: d.playoffRank.map((r) => ({ ...r, direct: inIds.has(r.id) })) },
@@ -574,7 +581,7 @@ export async function cupAdmin({ sql, env, origin, reply, body, event, method, u
         const name = fullName(body.name ?? p.name), pot = Number(body.pot ?? p.pot);
         if (!name) return fail("full_name", "Write the full name: at least 3 names.", 400);
         if (!Number.isInteger(pot) || pot < 1 || pot > 7) return fail("year_required", "Choose a year.", 400);
-        if (pot !== p.pot && (d.heat("q", p.pot) || d.heat("q", pot) || d.matches.length)) return fail("running", "The year cannot change after one of the two pots has started.");
+        if (pot !== p.pot && (d.heat("q", p.pot) || d.heat("q", pot) || d.heat("p") || d.matches.length)) return fail("running", "The year cannot change after one of the two pots or the play-off has started.");
         try { await sql`UPDATE public.live_cup_players SET name = ${name}, name_key = ${nameKey(name)}, pot = ${pot} WHERE id = ${p.id}`; }
         catch (error) { if (error?.code === "23505") return fail("name_taken", "Another player already has this name."); throw error; }
       }
@@ -610,8 +617,8 @@ export async function cupAdmin({ sql, env, origin, reply, body, event, method, u
       if (d.heats.some((h) => !h.closed_at)) return fail("running", "Show the results of the current round first.");
       let unit = 0, pots = [0];
       if (stage === "q") {
-        const wanted = Array.isArray(body.pots) ? body.pots.map(Number) : [], pot = d.used.find((p) => wanted.includes(p.pot) && !p.heat);
-        if (!pot) return fail("no_pot", "This pot has already played, or has no players.");
+        const wanted = Array.isArray(body.pots) ? body.pots.map(Number) : [], pot = d.used.find((p) => wanted.includes(p.pot) && !p.heat && !p.through);
+        if (!pot) return fail("no_pot", "This pot has already played, goes straight through, or has no players.");
         unit = pot.pot; pots = [unit];
       } else if (stage === "p") {
         if (!d.qualified) return fail("not_yet", "Finish qualifying in every pot first.");
