@@ -19,6 +19,9 @@
 // review, and no result before the host has shown it.
 // Knockout: the round of 32 plays both matches of a year together, later rounds match by match. A draw goes to extra
 // questions; from the third one, two right answers are separated by speed.
+// The last obligatory question of the rounds of 16, 8 and 4 is a special one: see cup-special.js.
+
+import { SPECIAL, secondsOf, keyOfText, readSpecial, toSet, publicSpecial, grade, sayOf, rightOf, revealOf, points } from "./cup-special.js";
 
 export const POTS = ["", "Year 1", "Year 2", "Year 3", "Year 4", "Year 5", "Intern 1", "Intern 2"];
 export const STAGES = ["q", "p", "r32", "r16", "r8", "r4", "r2"];
@@ -31,6 +34,7 @@ const DEFAULTS = {
 const LEVELS = [1, 2, 3, 5];               // easy, intermediate, hard, expert
 const GROUPS = [1, 2, 3, 4, 5, 0, 6, 7];   // the bracket from top to bottom; 0 = the four from the play-off
 const LEAD_MS = 3000;    // "get ready": the question travels to every phone before it opens
+const RULES_MS = 7000;   // a special question first shows its rules
 const GRACE_MS = 1500;   // network delay allowed on top of a question's limit
 const SPEED_FROM = 3;    // the extra question from which speed decides
 const WIN_POINTS = 10;   // Year Cup points for a knockout win
@@ -52,7 +56,7 @@ export function settingsOf(raw) {
   const out = { size: [8, 16, 32].includes(Number(raw?.size)) ? Number(raw.size) : DEFAULTS.size };
   for (const k of STAGES) {
     const n = Math.round(Number(raw?.[k]?.n)), s = Math.round(Number(raw?.[k]?.s)), l = Number(raw?.[k]?.l);
-    out[k] = { n: n >= 1 && n <= 40 ? n : DEFAULTS[k].n, s: s >= 5 && s <= 300 ? s : DEFAULTS[k].s, l: LEVELS.includes(l) ? l : DEFAULTS[k].l };
+    out[k] = { n: n >= 1 && n <= 40 ? n : DEFAULTS[k].n, s: s >= 5 && s <= 300 ? s : DEFAULTS[k].s, l: LEVELS.includes(l) ? l : DEFAULTS[k].l, ...(SPECIAL[k] ? { x: raw?.[k]?.x !== false } : {}) };
   }
   return out;
 }
@@ -242,9 +246,9 @@ const finished = (h, now) => (shut(h, now) ? h.run.asked : h.run.asked - 1); // 
 // The score of a match after `closed` questions, and its winner once there is one. Extra questions count only until
 // the match is decided. The question still running adds to the live score but never decides.
 export function tally(m, count, by, closed, running = false) {
-  const A = by.get(m.p1) || [], B = by.get(m.p2) || [], right = (list, q) => list.find((x) => x.q === q && x.ok);
+  const A = by.get(m.p1) || [], B = by.get(m.p2) || [], at = (list, q) => list.find((x) => x.q === q);
   let a = 0, b = 0, winner = null, decided = null, extras = 0;
-  const add = (q) => { const x = right(A, q), y = right(B, q); if (x) a++; if (y) b++; return [x, y]; };
+  const add = (q) => { const x = at(A, q), y = at(B, q), [i, j] = points(x, y); a += i; b += j; return [x?.ok && x, y?.ok && y]; };
   for (let q = 0; q < Math.min(count, closed); q++) add(q);
   if (closed >= count) {
     if (a !== b) { winner = a > b ? m.p1 : m.p2; decided = "score"; }
@@ -261,26 +265,32 @@ export function tally(m, count, by, closed, running = false) {
 }
 
 async function bankCounts(sql, eventId) {
-  const rows = await sql`SELECT stage, pot, count(*)::int AS n FROM public.live_cup_questions WHERE event_id = ${eventId} GROUP BY stage, pot`;
+  const rows = await sql`SELECT stage, CASE WHEN jsonb_typeof(options) = 'array' THEN pot::text ELSE 'x' END AS pot, count(*)::int AS n FROM public.live_cup_questions WHERE event_id = ${eventId} GROUP BY 1, 2`; // x = the special ones
   const out = {};
   for (const r of rows) (out[r.stage] ||= {})[r.pot] = r.n;
   return out;
 }
 // Each question is used once in the whole Cup: everybody has seen it.
 const fresh = (sql, eventId) => sql`NOT EXISTS (SELECT 1 FROM public.live_cup_heats h CROSS JOIN LATERAL jsonb_array_elements(h.sets -> '0') e WHERE h.event_id = ${eventId} AND e ->> 'id' = q.id::text)`;
+const plain = (sql) => sql`jsonb_typeof(q.options) = 'array'`;
+const plainPer = (cfg) => cfg.n - (cfg.x ? 1 : 0); // ordinary questions of a match, without its special one
 const asSet = (rows) => rows.map((r) => ({ id: r.id, q: r.question, o: r.options, c: r.correct, img: r.image_url || null }));
 async function takeSet(sql, eventId, stage, pot, n) {
-  const rows = await sql`SELECT q.id::text AS id, q.question, q.options, q.correct, q.image_url FROM public.live_cup_questions q WHERE q.event_id = ${eventId} AND q.stage = ${stage} AND q.pot = ${pot} AND ${fresh(sql, eventId)} ORDER BY q.position, q.created_at LIMIT ${n}`;
+  const rows = await sql`SELECT q.id::text AS id, q.question, q.options, q.correct, q.image_url FROM public.live_cup_questions q WHERE q.event_id = ${eventId} AND q.stage = ${stage} AND q.pot = ${pot} AND ${plain(sql)} AND ${fresh(sql, eventId)} ORDER BY q.position, q.created_at LIMIT ${n}`;
   return rows.length === n ? asSet(rows) : null;
+}
+async function takeSpecial(sql, eventId, stage) {
+  const [row] = await sql`SELECT q.id::text AS id, q.question, q.options FROM public.live_cup_questions q WHERE q.event_id = ${eventId} AND q.stage = ${stage} AND q.options ->> 'k' = ${SPECIAL[stage]} AND ${fresh(sql, eventId)} ORDER BY q.position, q.created_at LIMIT 1`;
+  return row ? toSet(row, shuffled) : null;
 }
 // An extra question comes from the end of the round's own list, but never one that a later match still needs;
 // then from what earlier rounds left over.
 async function takeExtra(sql, d, eventId, h) {
   const left = new Set(d.roundMatches.filter((m) => m.p2 && !m.winner && !d.heat(h.stage, unitOf(h.stage, m.slot))).map((m) => unitOf(h.stage, m.slot))).size;
-  const own = await sql`SELECT q.id::text AS id, q.question, q.options, q.correct, q.image_url FROM public.live_cup_questions q WHERE q.event_id = ${eventId} AND q.stage = ${h.stage} AND q.pot = 0 AND ${fresh(sql, eventId)} ORDER BY q.position DESC, q.created_at DESC OFFSET 0 LIMIT ${left * d.settings[h.stage].n + 1}`;
-  if (own.length > left * d.settings[h.stage].n) return asSet(own)[0];
+  const own = await sql`SELECT q.id::text AS id, q.question, q.options, q.correct, q.image_url FROM public.live_cup_questions q WHERE q.event_id = ${eventId} AND q.stage = ${h.stage} AND q.pot = 0 AND ${plain(sql)} AND ${fresh(sql, eventId)} ORDER BY q.position DESC, q.created_at DESC OFFSET 0 LIMIT ${left * plainPer(d.settings[h.stage]) + 1}`;
+  if (own.length > left * plainPer(d.settings[h.stage])) return asSet(own)[0];
   for (const stage of STAGES.slice(1, STAGES.indexOf(h.stage)).reverse()) {
-    const [row] = await sql`SELECT q.id::text AS id, q.question, q.options, q.correct, q.image_url FROM public.live_cup_questions q WHERE q.event_id = ${eventId} AND q.stage = ${stage} AND q.pot = 0 AND ${fresh(sql, eventId)} ORDER BY q.position DESC LIMIT 1`;
+    const [row] = await sql`SELECT q.id::text AS id, q.question, q.options, q.correct, q.image_url FROM public.live_cup_questions q WHERE q.event_id = ${eventId} AND q.stage = ${stage} AND q.pot = 0 AND ${plain(sql)} AND ${fresh(sql, eventId)} ORDER BY q.position DESC LIMIT 1`;
     if (row) return asSet([row])[0];
   }
   return null;
@@ -302,11 +312,19 @@ async function setOf(sql, h) {
   return setCache.get(at);
 }
 
+const entriesAt = (sql, h, i) => sql`SELECT a.player_id::text AS id, e FROM public.live_cup_attempts a CROSS JOIN LATERAL jsonb_array_elements(a.answers) e WHERE a.heat_id = ${h.id} AND (e ->> 'q')::int = ${i} AND clock_timestamp() IS NOT NULL`;
+
 // What everybody may know about the running round. This same object goes out in the live message.
 async function playView(sql, d, h) {
-  const r = h.run, out = { heat: heatView(h), phase: r.phase, v: r.v, i: r.i, asked: r.asked, extra: Math.max(0, r.i - h.count + 1), opens: r.opens, ends: r.ends,
+  const r = h.run, set = await setOf(sql, h), out = { heat: heatView(h), special: set[h.count - 1]?.k || null, phase: r.phase, v: r.v, i: r.i, asked: r.asked, extra: Math.max(0, r.i - h.count + 1), opens: r.opens, ends: r.ends,
     who: h.stage === "q" ? { pot: h.pot } : h.stage === "p" ? { playoff: true } : { ids: racers(d, h).map((p) => p.id) } };
-  if (r.phase === "q" || r.phase === "rev") { const q = (await setOf(sql, h))[r.i]; if (q) { out.question = { text: q.q, options: q.o, image: q.img }; if (r.phase === "rev") out.key = q.c; } }
+  if (r.phase === "q" || r.phase === "rev") {
+    const q = set[r.i];
+    if (q) out.question = { text: q.q, options: q.o, image: q.img, ...(q.k ? publicSpecial(q) : {}) };
+    if (q && r.phase === "rev") out.key = q.k ? revealOf(q) : q.c;
+    // A special answer is judged here only (the host may have accepted a spelling), so the phones are told who was right.
+    if (q?.k && r.phase === "rev") out.right = (await entriesAt(sql, h, r.i)).filter((x) => x.e.ok).map((x) => x.id);
+  }
   return out;
 }
 
@@ -373,9 +391,9 @@ export async function cupGuest({ sql, origin, reply, body, event, guest, method 
     const { phase, i: at, opens, ends } = h.run;
     if (phase !== "q" || i !== at || now > ends + GRACE_MS) return fail("late", "Time is over for this question.");
     if (now < opens) return fail("early", "The question is not open yet.");
-    const q = (await setOf(sql, h))[i], s = Number(body.selected);
-    if (body.selected === null || !Number.isInteger(s) || !q?.o[s]) return fail("choose", "Choose an answer.", 400);
-    const ok = s === q.c, time = Math.min(h.seconds * 1000, now - opens), entry = [{ q: i, s, ok, ms: time }];
+    const q = (await setOf(sql, h))[i], s = Number(body.selected), time = Math.min(ends - opens, now - opens), special = q?.k ? grade(q, body.selected, time) : null;
+    if (q?.k ? !special : body.selected === null || !Number.isInteger(s) || !q?.o[s]) return fail("choose", q?.k ? "Write your answer first." : "Choose an answer.", 400);
+    const ok = special ? special.ok : s === q.c, entry = [special ? { q: i, ...special, ms: time, k: q.k } : { q: i, s, ok, ms: time }];
     // One row per player; the same question is never added twice, and only while it is the open one.
     const [saved] = await sql`INSERT INTO public.live_cup_attempts AS a (heat_id, player_id, plan, pos, answers, score, ms)
       SELECT ${h.id}, ${player.id}, '[]'::jsonb, 1, ${sql.json(entry)}::jsonb, ${ok ? 1 : 0}, ${ok ? time : 0} FROM public.live_cup_heats x WHERE x.id = ${h.id} AND x.closed_at IS NULL AND (x.sets -> 'run' ->> 'i')::int = ${i} AND x.sets -> 'run' ->> 'phase' = 'q'
@@ -407,7 +425,7 @@ export async function cupGuest({ sql, origin, reply, body, event, guest, method 
     if (last) {
       const own = new Map((await readAnswers(sql, last, player)).map((x) => [x.q, x])), items = (await setOf(sql, last)).slice(0, last.run?.asked || last.count);
       out.review = { stage: last.stage, score: [...own.values()].filter((x) => x.ok).length, count: items.length,
-        items: items.map((q, i) => { const x = own.get(i); return { text: q.q, image: q.img, yours: x ? q.o[x.s] : null, right: q.o[q.c], ok: !!x?.ok }; }) };
+        items: items.map((q, i) => { const x = own.get(i); return { text: q.q, image: q.img, yours: x ? sayOf(q, x.s) : null, right: rightOf(q), ok: !!x?.ok }; }) };
     }
   }
   if (out.league_shown) { const all = await league(sql, event.id, d); out.league = { players: all.length, top: all.slice(0, 10).map(({ id, rank, name, pot, points, correct, tried }) => ({ id, rank, name, pot, points, correct, tried })), me: (player && all.find((r) => r.id === player.id)) || null }; }
@@ -425,7 +443,13 @@ async function showView(sql, d, eventId) {
       (SELECT count(*)::int FROM public.live_cup_attempts a WHERE a.heat_id = ${h.id} AND a.player_id = ANY(${ids}::uuid[]) AND a.answers @> ${sql.json([{ q: r.i }])}::jsonb) AS racers,
       (SELECT jsonb_object_agg(a.player_id::text, a.answers) FROM public.live_cup_attempts a WHERE a.heat_id = ${h.id} AND a.player_id = ANY(${ko ? ids : []}::uuid[])) AS answers`;
   const counts = (out.question?.options || []).map((_, i) => live.counts?.[i] || 0);
-  Object.assign(out, { over, players: race.map((p) => ({ id: p.id, name: p.name, pot: p.pot })), everyone: d.here.length, answered: counts.reduce((a, b) => a + b, 0), racers_answered: live.racers, counts: over ? counts : null, grace: GRACE_MS });
+  Object.assign(out, { over, players: race.map((p) => ({ id: p.id, name: p.name, pot: p.pot })), everyone: d.here.length, answered: Object.values(live.counts || {}).reduce((a, b) => a + b, 0), racers_answered: live.racers, counts: over ? counts : null, grace: GRACE_MS });
+  // After the time of a special question: the right answer, what the two players wrote, and what else the hall wrote.
+  if (out.question?.kind && over) {
+    const all = await entriesAt(sql, h, r.i), q = (await setOf(sql, h))[r.i], mine = new Set(ids), rest = new Map();
+    for (const { id, e } of all) if (!mine.has(id) && q.k === "who" && (!e.ok || e.m)) { const k = keyOfText(e.s), x = rest.get(k) || { text: e.s, n: 0, ok: e.ok }; x.n++; rest.set(k, x); }
+    out.reveal = { key: revealOf(q), right: all.filter((x) => x.e.ok).length, said: Object.fromEntries(all.filter((x) => mine.has(x.id)).map(({ id, e }) => [id, { text: sayOf(q, e.s), s: e.s, ok: e.ok, ms: e.ms, d: e.d, p: e.p, m: !!e.m }])), others: [...rest.values()].sort((a, b) => b.n - a.n).slice(0, 14) };
+  }
   if (ko) {
     const by = new Map(Object.entries(live.answers || {})), seed = seeds(d);
     out.matches = d.unit(h.stage, h.pot).map((m) => {
@@ -486,7 +510,7 @@ async function closeHeat(sql, d, h) {
 // One step of the show. `v` is the step the host's screen was showing, so a double click never skips a question.
 async function step(sql, d, eventId, h, what, force) {
   const r = h.run, now = Date.now(), over = shut(h, now), ko = ROUNDS.includes(h.stage), last = r.asked >= h.count, no = (code, message) => ({ code, message });
-  const open = (i) => ({ phase: "q", i, asked: i + 1, opens: now + LEAD_MS, ends: now + LEAD_MS + h.seconds * 1000 });
+  const set = await setOf(sql, h), open = (i) => { const sp = set[i]?.k, opens = now + (sp ? RULES_MS : LEAD_MS); return { phase: "q", i, asked: i + 1, opens, ends: opens + (sp ? secondsOf(set[i]) : h.seconds) * 1000 }; };
   let to = null, extra = null;
   if (r.phase === "q" && !over && what !== "stop") return no("still_open", "This question is still open.");
   const drawn = async () => {
@@ -515,7 +539,25 @@ async function step(sql, d, eventId, h, what, force) {
   return null;
 }
 
+// The host accepts a typed answer that was refused, or takes that back. Everybody who wrote the same is treated the
+// same. Only before the match goes on, so a decided match never changes.
+async function mark(sql, h, body) {
+  const r = h.run, q = (await setOf(sql, h))[r.i], ok = !!body.ok, text = keyOfText(body.text);
+  if (q?.k !== "who" || Number(body.i) !== r.i || r.phase !== "q" || !shut(h, Date.now()) || r.asked !== h.count) return "This can be changed only right after the question, before the match goes on.";
+  const ids = (await entriesAt(sql, h, r.i)).filter(({ e }) => keyOfText(e.s) === text && e.ok !== ok && (ok || e.m)).map((x) => x.id);
+  if (!ids.length) return null;
+  await sql.begin(async (tx) => {
+    const rows = await tx`UPDATE public.live_cup_heats SET sets = jsonb_set(sets, '{run}', ${tx.json({ ...r, v: r.v + 1 })}::jsonb) WHERE id = ${h.id} AND closed_at IS NULL AND (sets -> 'run' ->> 'v')::int = ${r.v} RETURNING id`;
+    if (rows.length) await tx`UPDATE public.live_cup_attempts a SET answers = x.list, score = x.score, ms = x.ms FROM (
+        SELECT b.player_id, jsonb_agg(n.e ORDER BY n.o) AS list, (count(*) FILTER (WHERE (n.e ->> 'ok')::boolean))::int AS score, coalesce(sum((n.e ->> 'ms')::int) FILTER (WHERE (n.e ->> 'ok')::boolean), 0)::int AS ms
+        FROM public.live_cup_attempts b CROSS JOIN LATERAL (SELECT CASE WHEN (t.e ->> 'q')::int = ${r.i} THEN t.e || ${tx.json({ ok, m: ok })}::jsonb ELSE t.e END AS e, t.o FROM jsonb_array_elements(b.answers) WITH ORDINALITY t(e, o)) n
+        WHERE b.heat_id = ${h.id} AND b.player_id = ANY(${ids}::uuid[]) GROUP BY b.player_id) x WHERE a.heat_id = ${h.id} AND a.player_id = x.player_id`;
+  });
+  return null;
+}
+
 function readQuestion(raw) {
+  if (raw?.kind) return readSpecial(raw);
   const question = clean(raw?.question, 1200), image = clean(raw?.image_url, 1000);
   const options = (Array.isArray(raw?.options) ? raw.options : []).map((o) => clean(o, 300)).filter(Boolean);
   const correct = Number(raw?.correct);
@@ -588,7 +630,7 @@ export async function cupAdmin({ sql, env, origin, reply, body, event, method, u
     } else if (action === "cup_save_question") {
       const q = readQuestion(body), stage = String(body.stage || ""), pot = Number(body.pot || 0);
       if (q.error) return fail("invalid_question", q.error, 400);
-      if (!STAGES.includes(stage) || !Number.isInteger(pot) || pot < 0 || pot > 7 || (stage === "q" && !pot)) return fail("invalid_stage", "Choose the stage and year.", 400);
+      if (!STAGES.includes(stage) || !Number.isInteger(pot) || pot < 0 || pot > 7 || (stage === "q" && !pot) || (body.kind && (pot || SPECIAL[stage] !== body.kind))) return fail("invalid_stage", "Choose the stage and year.", 400);
       if (body.id) {
         if (!UUID_RE.test(String(body.id))) return fail("invalid_question", "This question no longer exists.", 404);
         const rows = await sql`UPDATE public.live_cup_questions SET question = ${q.question}, options = ${sql.json(q.options)}, correct = ${q.correct}, image_url = ${q.image_url} WHERE id = ${body.id} AND event_id = ${event.id} RETURNING id`;
@@ -598,7 +640,7 @@ export async function cupAdmin({ sql, env, origin, reply, body, event, method, u
     } else if (action === "cup_add_questions") {
       // A pasted list: all of it is saved, or nothing.
       const stage = String(body.stage || ""), pot = Number(body.pot || 0), list = Array.isArray(body.questions) ? body.questions.slice(0, 60) : [];
-      if (!STAGES.includes(stage) || !Number.isInteger(pot) || pot < 0 || pot > 7 || (stage === "q" && !pot)) return fail("invalid_stage", "Choose the stage and year.", 400);
+      if (!STAGES.includes(stage) || !Number.isInteger(pot) || pot < 0 || pot > 7 || (stage === "q" && !pot) || list.some((q) => q?.kind && (pot || SPECIAL[stage] !== q.kind))) return fail("invalid_stage", "Choose the stage and year.", 400);
       const ready = list.map(readQuestion), bad = ready.findIndex((q) => q.error);
       if (!list.length) return fail("no_questions", "No questions were found.", 400);
       if (bad >= 0) return fail("invalid_question", `Question ${bad + 1}: ${ready[bad].error}`, 400);
@@ -631,15 +673,21 @@ export async function cupAdmin({ sql, env, origin, reply, body, event, method, u
         // A year with its own questions for this round uses them first.
         if (["r32", "r16"].includes(stage) && GROUPS[unit - 1]) pots = [GROUPS[unit - 1], 0];
       }
-      let set = null;
-      for (const pot of pots) set ||= await takeSet(sql, event.id, stage, pot, cfg.n);
-      if (!set) return fail("few_questions", `${stageName(stage)}${stage === "q" ? " · " + POTS[unit] : ""} needs ${cfg.n} new questions${ROUNDS.includes(stage) ? " for every match" : ""}. Add them in the Questions tab, or ask fewer in Settings.`);
+      let set = null; const n = plainPer(cfg), special = cfg.x ? await takeSpecial(sql, event.id, stage) : null;
+      if (cfg.x && !special) return fail("few_questions", `${stageName(stage)}: every match needs its own ${{ who: "“Who am I?”", order: "“Arrange”", near: "“Closest number”" }[SPECIAL[stage]]} question. Add one in the Questions tab, or switch it off in Settings.`);
+      for (const pot of pots) set ||= await takeSet(sql, event.id, stage, pot, n);
+      if (set && special) set = [...set, special];
+      if (!set) return fail("few_questions", `${stageName(stage)}${stage === "q" ? " · " + POTS[unit] : ""} needs ${n} new questions${ROUNDS.includes(stage) ? " for every match" : ""}. Add them in the Questions tab, or ask fewer in Settings.`);
       const run = { v: 1, phase: "ready", i: 0, asked: 0, opens: 0, ends: 0 };
       await sql`INSERT INTO public.live_cup_heats (event_id, stage, pot, count, seconds, sets, closes_at) VALUES (${event.id}, ${stage}, ${unit}, ${cfg.n}, ${cfg.s}, ${sql.json({ 0: set, run })}, now() + interval '1 day') ON CONFLICT DO NOTHING`;
     } else if (action === "cup_step") {
       const h = d.open;
       if (!h || h.id !== String(body.heat || "")) return fail("closed", "This round is already closed.");
       if (Number(body.v) === h.run.v) { const no = await step(sql, d, event.id, h, String(body.to || ""), !!body.force); if (no) return fail(no.code, no.message); }
+    } else if (action === "cup_mark") {
+      const h = d.open;
+      if (!h || h.id !== String(body.heat || "")) return fail("closed", "This round is already closed.");
+      const no = await mark(sql, h, body); if (no) return fail("not_now", no);
     } else if (action === "cup_close_heat") {
       const h = d.open;
       if (!h) return fail("closed", "This round is already closed.");
